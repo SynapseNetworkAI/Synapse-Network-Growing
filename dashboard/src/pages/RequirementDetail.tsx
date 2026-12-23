@@ -545,6 +545,9 @@ export default function RequirementDetail() {
                   <span>risk: {summary.risk_level}</span>
                   {summary.pending_human_gate_count ? <span>human gate: {summary.pending_human_gate_count}</span> : null}
                   {summary.pending_human_gate_count ? <button className="underline" onClick={() => navigate(`/workflows/${summary.id}?tab=gates`)}>查看待处理事项</button> : null}
+                  {!summary.delivery_is_simulated && summary.delivery_pr_url?.startsWith('https://github.com/') ? (
+                    <a className="underline" href={summary.delivery_pr_url} target="_blank" rel="noreferrer">查看草稿 PR</a>
+                  ) : null}
                   {summary.awaiting_business_confirmation ? <StateBadge tone="validating">技术完成，等待人工业务确认</StateBadge> : null}
                   {summary.business_outcome_status === 'confirmed' ? <StateBadge tone="delivered">业务已确认</StateBadge> : null}
                 </div>

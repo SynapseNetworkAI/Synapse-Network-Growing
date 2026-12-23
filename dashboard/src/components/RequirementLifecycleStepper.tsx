@@ -83,7 +83,7 @@ function lifecycleDescription(detail: AgentRequirementDetail, state: string) {
   if (run?.status === 'awaiting_ci') return '验收已通过，正在执行最终回归测试。页面将自动刷新。'
   if (run?.resolution === 'ci_timeout_needs_human') return '最终回归超时。补丁已保留，请在工作流中重跑最终回归。'
   if (run?.resolution === 'ci_failed_needs_human' || run?.resolution === 'ci_runner_failed_needs_human') return '最终回归失败，请查看工作流日志，修复后重试。'
-  if (run?.pending_human_gate_count && run.delivery_pr_url) return '草稿 PR 已创建，请在工作流中审核交付结果。'
+  if (run?.pending_human_gate_count && run.delivery_pr_url && !run.delivery_is_simulated) return '草稿 PR 已创建，请在工作流中审核交付结果。'
   if (state === 'awaiting_operator') return detail.attention_reason ? `需要人工处理：${detail.attention_reason}` : '需要人工处理后才能继续'
   if (state === 'planning' || detail.assets_status === 'pending') return '验收标准与状态机计划正在生成'
   if (state === 'ready') return '需求已就绪，可以创建状态机工作流'

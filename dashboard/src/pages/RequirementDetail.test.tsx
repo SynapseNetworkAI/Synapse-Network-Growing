@@ -69,3 +69,16 @@ it('does not overlap refreshes while a slow response is outstanding', async () =
   await act(async () => { await vi.advanceTimersByTimeAsync(20000) })
   expect(api.getRequirement).toHaveBeenCalledTimes(2)
 })
+
+it('shows the delivered pull request when the operator gate appears', async () => {
+  const review = detail('awaiting_operator')
+  const url = 'https://github.com/example/demo/pull/123'
+  api.getRequirement.mockResolvedValueOnce(detail('running')).mockResolvedValueOnce({
+    ...review,
+    active_workflow_run_summary: { ...review.active_workflow_run_summary, delivery_pr_url: url },
+  })
+  await openDetail()
+  await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+  expect(screen.getByTestId('requirement-lifecycle-current').textContent).toContain('草稿 PR 已创建')
+  expect(screen.getByRole('link', { name: '查看草稿 PR' }).getAttribute('href')).toBe(url)
+})

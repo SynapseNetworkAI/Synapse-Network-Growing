@@ -280,3 +280,7 @@ def test_timed_out_ci_retries_only_regression_then_consumes_fresh_marker(
         assert run.status == "awaiting_operator"
         assert run.requirement.status == "blocked"
         assert summary["status_label"] == "待审核"
+        requirement = client.get(f"/api/requirements/{run.requirement_id}").json()
+        active = requirement["active_workflow_run_summary"]
+        assert active["delivery_pr_url"] == board["pr"]["url"]
+        assert active["delivery_is_simulated"] is True

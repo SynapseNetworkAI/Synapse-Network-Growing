@@ -295,11 +295,7 @@ def _active_workflow_run_summary(db: Session, requirement: RequirementRow) -> De
     run = db.query(WorkflowRunRow).filter(WorkflowRunRow.id == workflow_run_id).first()
     if run is None:
         return None
-    pending_gate_count = (
-        db.query(HumanGateRequestRow)
-        .filter(HumanGateRequestRow.workflow_run_id == int(run.id), HumanGateRequestRow.status == "pending")
-        .count()
-    )
+    pending_gate_count = db.query(HumanGateRequestRow).filter_by(workflow_run_id=run.id, status="pending").count()
     release = (
         db.query(ReleaseRecordRow)
         .filter(ReleaseRecordRow.workflow_run_id == int(run.id))
@@ -323,6 +319,10 @@ def _active_workflow_run_summary(db: Session, requirement: RequirementRow) -> De
         resolution=str(run.resolution or "").strip() or None,
         risk_level=str(run.risk_level or "normal"),
         pending_human_gate_count=int(pending_gate_count or 0),
+        delivery_pr_url=truth["delivery_summary"].get("pr_url"),
+        delivery_branch=truth["delivery_summary"].get("branch_name"),
+        delivery_base_branch=truth["delivery_summary"].get("base_branch"),
+        delivery_is_simulated=bool(truth["delivery_summary"].get("simulated")),
         updated_at=run.updated_at,
         started_at=run.started_at,
         completed_at=run.completed_at,
