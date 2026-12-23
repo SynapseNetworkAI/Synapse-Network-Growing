@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-import subprocess
+import shutil
+import subprocess  # nosec B404 - only the Git adapter below starts processes
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Any
@@ -46,8 +47,12 @@ _SCHEMA = {
 
 
 def _git(root: Path, *args: str, data: bytes | None = None) -> bytes:
-    result = subprocess.run(
-        ["git", *args],
+    git = shutil.which("git")
+    if not git or not Path(git).is_absolute():
+        raise ValueError("Git must resolve to an absolute executable")
+    # Call sites choose the Git verb and options. Patches go to stdin, never a shell.
+    result = subprocess.run(  # nosec B603
+        [git, *args],
         cwd=root,
         capture_output=True,
         input=data,
@@ -100,7 +105,7 @@ def _matches(path: Path, policy: ProjectPolicyRow, patterns: str) -> bool:
     return False
 
 
-def _path(root: Path, name: str, policy: ProjectPolicyRow) -> Path:
+def _relative_path(name: str) -> Path:
     path = Path(name)
     if (
         not path.parts
@@ -108,8 +113,15 @@ def _path(root: Path, name: str, policy: ProjectPolicyRow) -> Path:
         or str(path) != name
         or any(part.startswith(".") for part in path.parts)
         or any(ord(c) < 32 for c in name)
-        or not _matches(path, policy, policy.allowed_write_globs_json)
-        or _matches(path, policy, policy.forbidden_globs_json)
+    ):
+        raise ValueError("Coder proposed a path outside project write policy")
+    return path
+
+
+def _path(root: Path, name: str, policy: ProjectPolicyRow) -> Path:
+    path = _relative_path(name)
+    if not _matches(path, policy, policy.allowed_write_globs_json) or _matches(
+        path, policy, policy.forbidden_globs_json
     ):
         raise ValueError("Coder proposed a path outside project write policy")
     target = root / path
@@ -143,11 +155,8 @@ def _snapshot(root: Path, policy, owned: dict[str, str]) -> tuple[str, bytes]:
     return head, _git(root, "branch", "--show-current") + status
 
 
-def _generate(
-    ctx: WorkflowContext, steps: list[dict[str, Any]], work: Path
-) -> list[dict]:
-    req = ctx.requirement
-    failures = [
+def _failed_commands(ctx: WorkflowContext) -> list[dict[str, str]]:
+    return [
         {
             key: str(item.get(key) or "")[:1200]
             for key in ("command", "stderr_excerpt", "stdout_excerpt")
@@ -157,6 +166,19 @@ def _generate(
         )
         if item.get("exit_code") != 0
     ]
+
+
+def _parse_files(text: str) -> list[dict]:
+    payload = json.loads(text)
+    if not isinstance(payload, dict) or not isinstance(payload.get("files"), list):
+        raise ValueError("Missing structured coder output")
+    return payload["files"]
+
+
+def _generate(
+    ctx: WorkflowContext, steps: list[dict[str, Any]], work: Path
+) -> list[dict]:
+    req = ctx.requirement
     prompt = """Implement the requirement in this repository. Return JSON files with repository-relative
 path and complete new UTF-8 content for each added or modified file. The runner applies them.
 Read source as needed. Do not execute acceptance tests, change Git, modify permissions, use external
@@ -169,7 +191,7 @@ Only change required files. If blocked return an empty files array.\n"""
                 "title": req.title,
                 "requirement": req.description_markdown,
                 "acceptance": steps,
-                "failed_commands": failures,
+                "failed_commands": _failed_commands(ctx),
             },
             ensure_ascii=False,
         ),
@@ -182,10 +204,7 @@ Only change required files. If blocked return an empty files array.\n"""
         raise ValueError(
             f"Codex CLI exited {result.exit_code} (thread {result.thread_id or 'unknown'})"
         )
-    payload = json.loads(result.text)
-    if not isinstance(payload, dict) or not isinstance(payload.get("files"), list):
-        raise ValueError("Missing structured coder output")
-    return payload["files"]
+    return _parse_files(result.text)
 
 
 def _write_proposals(work: Path, files: list[dict], policy) -> None:
@@ -239,6 +258,28 @@ def _summary(work: Path, policy) -> dict[str, Any]:
     }
 
 
+def _prepare_clone(
+    root: Path, work: Path, policy, owned: dict[str, str], head: str
+) -> str:
+    _git(
+        root,
+        "clone",
+        "--quiet",
+        "--no-hardlinks",
+        "--single-branch",
+        str(root),
+        str(work),
+    )
+    if _git(work, "rev-parse", "HEAD").decode().strip() != head:
+        raise ValueError("Workspace revision changed")
+    for name in owned:
+        path = _path(work, name, policy)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(_path(root, name, policy).read_bytes())
+    _git(work, "add", "--all", "--", ".")
+    return _git(work, "write-tree").decode().strip()
+
+
 @service_object_result
 def generate_patch(
     ctx: WorkflowContext, steps: list[dict[str, Any]]
@@ -253,23 +294,7 @@ def generate_patch(
     baseline = _snapshot(root, policy, owned)
     with TemporaryDirectory(prefix="ops-coder-") as temp:
         work = Path(temp).resolve() / "repo"
-        _git(
-            root,
-            "clone",
-            "--quiet",
-            "--no-hardlinks",
-            "--single-branch",
-            str(root),
-            str(work),
-        )
-        if _git(work, "rev-parse", "HEAD").decode().strip() != baseline[0]:
-            raise ValueError("Workspace revision changed")
-        for name in owned:
-            path = _path(work, name, policy)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_bytes(_path(root, name, policy).read_bytes())
-        _git(work, "add", "--all", "--", ".")
-        before = _git(work, "write-tree").decode().strip()
+        before = _prepare_clone(root, work, policy, owned, baseline[0])
         _write_proposals(work, _generate(ctx, steps, work), policy)
         delta = _git(work, "diff", "--cached", "--no-renames", "--binary", before)
         if not delta:

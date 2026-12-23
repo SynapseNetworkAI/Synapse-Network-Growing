@@ -404,6 +404,61 @@ describe('WorkflowRunDetailPage Human Override evidence', () => {
     expect(screen.getByText('Acceptance matrix failed again after retry.')).toBeTruthy()
   })
 
+  it('keeps refreshing an accepted retry through CI and stops at completion', async () => {
+    const active = { ...baseDetail, status: 'running', current_state: 'patch', needs_human: false }
+    apiMock.getWorkflowRun.mockResolvedValueOnce(blockedGateDetail).mockResolvedValue(active)
+    apiMock.decideWorkflowHumanGate.mockResolvedValue({
+      ...active, status: 'pending', resume_status: 'queued', resume_attempted: true,
+    })
+    renderWorkflow('/workflows/42?tab=gates')
+    const panel = await screen.findByTestId('workflow-human-action-panel')
+    vi.useFakeTimers()
+    fireEvent.click(within(panel).getByRole('button', { name: '继续让 Agent 修复' }))
+    await act(async () => { await Promise.resolve() })
+    expect(screen.queryByRole('button', { name: '继续让 Agent 修复' })).toBeNull()
+    expect(screen.getByTestId('workflow-gate-decision-feedback')).toHaveTextContent('已排队')
+    await act(async () => { await vi.advanceTimersByTimeAsync(20000) })
+    expect(apiMock.getWorkflowRun.mock.calls.length).toBeGreaterThan(4)
+    apiMock.getWorkflowRun.mockResolvedValue({ ...active, status: 'awaiting_ci', current_state: 'awaiting_ci' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+    expect(screen.getByTestId('workflow-gate-decision-feedback')).toHaveTextContent('回归测试')
+    apiMock.getWorkflowRun.mockResolvedValue({ ...baseDetail, needs_human: false })
+    await act(async () => { await vi.advanceTimersByTimeAsync(6000) })
+    const calls = apiMock.getWorkflowRun.mock.calls.length
+    await act(async () => { await vi.advanceTimersByTimeAsync(15000) })
+    expect(apiMock.getWorkflowRun).toHaveBeenCalledTimes(calls)
+    expect(apiMock.decideWorkflowHumanGate).toHaveBeenCalledTimes(1)
+  })
+
+  it('recovers a lost decision response with a read and never resends the decision', async () => {
+    const running = {
+      ...baseDetail, status: 'running', current_state: 'patch', needs_human: false,
+      human_gates: [{ ...blockedGateDetail.human_gates[0], status: 'decided', decision: 'continue_retry' }],
+    }
+    apiMock.getWorkflowRun.mockResolvedValueOnce(blockedGateDetail).mockResolvedValue(running)
+    apiMock.decideWorkflowHumanGate.mockRejectedValueOnce(new Error('Request timed out after 17s'))
+    renderWorkflow('/workflows/42?tab=gates')
+    const panel = await screen.findByTestId('workflow-human-action-panel')
+    fireEvent.click(within(panel).getByRole('button', { name: '继续让 Agent 修复' }))
+    await waitFor(() => expect(screen.getByTestId('workflow-gate-decision-feedback')).toHaveTextContent('生成修复补丁'))
+    expect(apiMock.decideWorkflowHumanGate).toHaveBeenCalledTimes(1)
+    expect(apiMock.getWorkflowRun).toHaveBeenCalledTimes(2)
+    expect(screen.queryByText(/Request timed out/)).toBeNull()
+  })
+
+  it('resumes polling after reload and never overlaps slow detail reads', async () => {
+    const running = { ...baseDetail, status: 'running', current_state: 'verify', needs_human: false }
+    let finish: (value: unknown) => void = () => {}
+    apiMock.getWorkflowRun.mockResolvedValueOnce(running).mockReturnValueOnce(new Promise(resolve => { finish = resolve }))
+    vi.useFakeTimers()
+    await act(async () => { renderWorkflow('/workflows/42?tab=gates') })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(apiMock.getWorkflowRun).toHaveBeenCalledTimes(2)
+    await act(async () => { finish(blockedGateDetail) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10000) })
+    expect(apiMock.getWorkflowRun).toHaveBeenCalledTimes(2)
+  })
+
   it('shows acceptance matrix liveness and timeout evidence', async () => {
     apiMock.getWorkflowRun.mockResolvedValue({
       ...baseDetail,

@@ -245,7 +245,9 @@
 5. Codex CLI / SDK 与 OpenAI Responses 保留为 planner/runtime provider 能力，通过 adapter 或 declarative atom 使用。
 6. Workflow runtime session 现在记录 workspace trust：Kill 后写入 `dirty_after_kill` / `requires_workspace_recovery`，`continue_retry` 之前会运行 Workspace Recovery Preflight；只有 workflow-owned worktree 或匹配的 `ops/` / `codex/` branch 才允许自动 `git reset --hard HEAD && git clean -fd`，用户主工作区会进入 Human Review。
 7. Workflow detail 的 Gates & Delivery 会展示 Workspace Recovery badge、repo / branch 和 preflight 日志摘要；需要恢复时按钮文案为 `Recover Workspace & Retry`，并使用居中确认 Modal。
-8. 旧 `/api/tasks`、`/api/approvals`、fixed-step orchestrator 包和 legacy task runner 已退役；新增功能不得重新引入旧 TaskBoard / workflow step 主链。
+8. 工作流门禁“继续修复”通过工作区检查后异步排队。同一门禁只执行一次，需求页与工作流页自动刷新至完成、失败或再次等待人工判断。
+   本地显式启用 `OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED` 后，调度器读取最终回归的退出码。超时或失败时可保留补丁、重跑最终回归。通过后，纯验证任务同步完成需求，代码交付任务进入 PR 交付及人工审核。
+9. 旧 `/api/tasks`、`/api/approvals`、fixed-step orchestrator 包和 legacy task runner 已退役；新增功能不得重新引入旧 TaskBoard / workflow step 主链。
 
 ## 9. Documentation And Evidence
 

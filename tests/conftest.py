@@ -244,7 +244,6 @@ def _fake_generate_plan_brief_markdown_with_agent(
 
 
 def _override_get_db():
-    _ensure_test_tables()
     db = TestSession()
     try:
         yield db
@@ -253,7 +252,6 @@ def _override_get_db():
 
 
 def _reset_postgres_schema() -> None:
-    _ensure_test_tables()
     table_names = ", ".join(_quoted_table_name(table) for table in Base.metadata.tables.values())
     if not table_names:
         return
@@ -279,19 +277,19 @@ def _rebuild_postgres_schema() -> None:
         _reset_postgres_schema()
 
 
-def _drop_postgres_schema() -> None:
+@pytest.fixture(scope="session", autouse=True)
+def postgres_schema():
+    """Create and migrate the isolated test database only once per pytest session."""
+    Base.metadata.create_all(bind=TEST_ENGINE)
+    _migrate(TEST_ENGINE)
+    yield
     TEST_ENGINE.dispose()
     APP_ENGINE.dispose()
 
 
-def _ensure_test_tables() -> None:
-    Base.metadata.create_all(bind=TEST_ENGINE)
-    _migrate(TEST_ENGINE)
-
-
 @pytest.fixture(autouse=True)
 def setup_db():
-    """Create all tables before each test, drop after."""
+    """Reset rows and sequences for each case, including tests using the API."""
     app.dependency_overrides[get_db] = _override_get_db
     _rebuild_postgres_schema()
     with (
@@ -313,13 +311,11 @@ def setup_db():
         patch("server.services.social.publishing.SessionLocal", TestSession),
     ):
         yield
-    _drop_postgres_schema()
     app.dependency_overrides.clear()
 
 
 @pytest.fixture
 def db_session():
-    _ensure_test_tables()
     db = TestSession()
     try:
         yield db
@@ -335,7 +331,6 @@ def client():
 @pytest.fixture
 def synced_client(client):
     """Client with agents already loaded."""
-    _ensure_test_tables()
     db = TestSession()
     ensure_agents_loaded(db)
     db.commit()

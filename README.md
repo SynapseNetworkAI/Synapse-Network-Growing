@@ -99,6 +99,27 @@ The launcher uses the existing database without starting containers. Ctrl+C
 stops both services. If either process exits, the launcher stops its sibling.
 Use `OPS_PORT` to change the API port and its default Vite proxy target.
 
+For local workflow execution, configure a separate PostgreSQL test database
+with `OPS_TEST_POSTGRES_URL` in the root `.env`. Its name must start with
+`test_` or end with `_test`. Each pytest run resets its data. Give concurrent
+pytest processes distinct test databases.
+
+On the host that owns `runtime/ci-runs/`, set the following in `.env` and
+restart the API to collect final regression results automatically.
+
+```dotenv
+OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED=true
+OPS_CI_STATUS_SWEEP_INTERVAL_SECONDS=10
+OPS_CI_FINAL_REGRESSION_TIMEOUT_SECONDS=1800
+OPS_DELIVERY_VCS_TIMEOUT_SECONDS=1800
+```
+
+Check pending runs before enabling the scheduler. It also picks up older
+`awaiting_ci` runs. A passing run can commit worktree changes, push the
+delivery branch and open a draft PR. Keep unrelated changes out of that
+checkout. A timeout or failure pauses at a human gate. Retry there to rerun
+the regression with a new log and exit marker.
+
 Other local commands:
 
 ```bash

@@ -151,6 +151,12 @@ Harness executes required commands and records authoritative evidence.
 
 Verification Agent interprets acceptance, plan, diff, self-run evidence, harness evidence, and risk policy. Harness does not do semantic judgment; Verification Agent does not write code.
 
+### Human gate retries
+
+The decision endpoint locks the gate by run and gate ID before workspace recovery. After a successful preflight it commits the decision and pending run together, then queues `continue_retry` and returns HTTP 202. Replaying the same decision returns current detail (200). Conflicting decisions return 409. Approval and rejection complete synchronously.
+
+The worker claims a pending run by gate ID under a PostgreSQL row lock. It commits running state before executing any atom and publishes progress at state boundaries. Startup recovers only unclaimed submissions. A process lost after claiming requires stale-run review to avoid replaying side effects. The detail page polls while queued, running or awaiting CI and stops on a new gate or terminal state.
+
 For `agent_self_repair` code delivery, the read-only Codex CLI returns structured file contents in an isolated Git clone. The runner checks the registered project policy, rejects unrelated workspace changes, applies a nonempty Git diff, and records file hashes for bounded retries. Retries include failed command excerpts. A blocked patch routes to operator review. Verification-only requirements skip coding. The example [token bucket](../examples/rate-limiter.md) includes executable documentation and deterministic tests.
 
 For `agent_self_repair`, quick deterministic guardrails run inside the workflow worker, but the full final regression gate is asynchronous:
@@ -161,6 +167,19 @@ For `agent_self_repair`, quick deterministic guardrails run inside the workflow 
 4. `ci_status_sweep` reads marker files, records bounded evidence, then resumes the workflow to PR handoff or routes failure to `awaiting_operator`.
 
 The final regression runner must not use in-memory `capture_output=True`; logs can be large and must stream directly to disk. The sweep must have a runtime cap so stale-lock recovery never races with a slow sweep.
+
+Local operators opt into `OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED` on the host
+with the marker files. The sweep also processes historical runs. Set
+`OPS_CI_FINAL_REGRESSION_TIMEOUT_SECONDS` to cover a full suite and
+`OPS_DELIVERY_VCS_TIMEOUT_SECONDS` to cover pre-push checks. Pytest streams
+test names so a timeout leaves the last active test identifiable.
+
+For `ci_final_regression_failed`, an operator retry resumes at
+`start_final_regression` with fresh marker paths. The old CI evidence remains
+available. Earlier patch and verification gates do not determine this retry.
+The runner saves the `open_pr` checkpoint before invoking Git. A verification-only
+success completes the requirement. Code delivery waits for review after PR
+creation. Both detail pages refresh while work is active and stop at the gate.
 
 ### Risk-Evidence Gate
 
