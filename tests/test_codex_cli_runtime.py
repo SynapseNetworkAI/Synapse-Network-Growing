@@ -181,7 +181,9 @@ def test_raw_codex_plan_adapter_passes_resume_session_per_requirement(monkeypatc
     assert metadata["planning_resumed_from_session_id"] == "thread-plan-1"
 
 
-def test_codex_resume_command_omits_exec_only_flags(tmp_path):
+def test_codex_resume_command_omits_exec_only_flags(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "CODEX_CLI_BIN", "/opt/tools/codex")
+    monkeypatch.setattr(config, "CODEX_CLI_JSON_EVENTS", True)
     command = _build_codex_exec_command(
         cwd=tmp_path,
         model="gpt-5-codex-mini",
@@ -191,7 +193,7 @@ def test_codex_resume_command_omits_exec_only_flags(tmp_path):
         sandbox_mode="read-only",
     )
 
-    assert command[:3] == ["codex", "exec", "resume"]
+    assert command[:3] == ["/opt/tools/codex", "exec", "resume"]
     assert "--sandbox" not in command
     assert "-C" not in command
     assert "--add-dir" not in command

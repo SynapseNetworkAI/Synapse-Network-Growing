@@ -1161,8 +1161,8 @@ def _resume_ci_passed_workflow(db: Session, row: WorkflowRunRow, *, artifact_id:
     _persist_workflow_blackboard(db, row, blackboard)
     db.flush()
     spec = built_in_workflow_specs()[str(row.workflow_key)]
-    run_workflow_state_machine(db, workflow_run=row, spec=spec, registry=default_atom_registry(), initial_blackboard=blackboard)
-    _mark_requirement_for_run_decision(row, status=str(row.status or ""))
+    run_workflow_state_machine(db, workflow_run=row, spec=spec, registry=default_atom_registry(), initial_blackboard=blackboard, commit_progress=True)
+    _mark_requirement_for_run_decision(row, status="completed" if row.status == "succeeded" else str(row.status or ""))
 
 
 def _workflow_stale_threshold_seconds(row: WorkflowRunRow) -> int:

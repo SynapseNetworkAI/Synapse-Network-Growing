@@ -9,7 +9,7 @@ import sys
 
 
 def acceptance_python_executable() -> str:
-    """Return the Python runtime used for planner-generated pytest evidence."""
+    """Return the Python runtime used for planner-generated Python evidence."""
 
     explicit = str(os.environ.get("PYTHON_BIN") or "").strip()
     if explicit and os.path.exists(explicit):
@@ -39,7 +39,7 @@ def _quote_command(tokens: list[str]) -> str:
 
 
 def acceptance_execution_command(command: str) -> str:
-    """Rewrite safe portable pytest commands to the governed Python runtime."""
+    """Rewrite safe portable pytest and Ruff commands to the governed Python runtime."""
 
     tokens = _split_acceptance_command(command)
     if not tokens:
@@ -50,10 +50,10 @@ def acceptance_execution_command(command: str) -> str:
 
     executable = tokens[index].rsplit("/", 1)[-1]
     python = acceptance_python_executable()
-    if executable in {"python", "python3"} and tokens[index + 1 : index + 3] == [
-        "-m",
-        "pytest",
-    ]:
+    if executable in {"python", "python3"} and tokens[index + 1 : index + 3] in (
+        ["-m", "pytest"],
+        ["-m", "ruff"],
+    ):
         tokens[index] = python
         return _quote_command(tokens)
     if executable == "pytest":

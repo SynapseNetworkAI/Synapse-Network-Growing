@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { useLocation, useNavigate, useParams } from 'react-router-dom'
 import { api, DeclarativeHumanGate, DeclarativeWorkflowDefinition, DeclarativeWorkflowRunDetail, DeclarativeWorkflowTimelineItem } from '../api'
+import { isActiveRun, useWorkflowPolling } from '../hooks/useWorkflowPolling'
 import { useToast } from '../components/workbench'
 import {
   artifactDisplayTitle,
@@ -71,6 +72,24 @@ type GateBusyState = { id: number; decision: string } | null
 type RecoveryConfirmState = { gate: DeclarativeHumanGate; decision: string } | null
 type OperatorSummary = NonNullable<DeclarativeWorkflowRunDetail['operator_decision_summary']>
 type DecisionFeedback = { tone: 'info' | 'success' | 'warning' | 'error'; message: string } | null
+function progressMessage(detail: DeclarativeWorkflowRunDetail): DecisionFeedback {
+  if (['failed', 'error', 'cancelled', 'canceled'].includes(detail.status)) {
+    return { tone: 'warning', message: detail.resolution === 'operator_rejected' ? '已驳回当前结果。' : '工作流已停止，请查看时间线。' }
+  }
+  if (detail.pending_human_gate_count || detail.status === 'awaiting_operator') {
+    if (detail.delivery_pr_url || detail.pr_url) return { tone: 'success', message: '回归已通过，草稿 PR 已创建，等待人工审核。' }
+    if (detail.resolution === 'ci_timeout_needs_human') return { tone: 'warning', message: '最终回归超时，已保留补丁和验收记录。' }
+    return { tone: 'warning', message: 'Agent 已继续尝试，但工作流仍停在人工门禁，请查看新的根因摘要。' }
+  }
+  if (['done', 'completed', 'succeeded'].includes(detail.status)) {
+    return { tone: 'success', message: '本次执行已结束，请查看验收结果。' }
+  }
+  if (detail.status === 'awaiting_ci') return { tone: 'info', message: '正在等待最终回归测试，页面将自动刷新。' }
+  if (detail.status === 'pending') return { tone: 'info', message: '任务已排队，页面将自动刷新进度。' }
+  const stage = detail.current_state === 'patch' ? '正在生成修复补丁' : detail.current_state === 'verify' ? '正在执行验收检查' : '工作流正在执行'
+  return { tone: 'info', message: `${stage}，页面将自动刷新进度。` }
+}
+
 type DeliveryView = {
   visible: boolean
   status: string
@@ -191,6 +210,7 @@ function hasDeliverySignal(detail: DeclarativeWorkflowRunDetail) {
 }
 
 function gateDecisionLabel(decision: string, summary: OperatorSummary, detail: DeclarativeWorkflowRunDetail) {
+  if (decision === 'continue_retry' && summary.root_cause_kind === 'ci_failed' && !detail.workspace_recovery?.requires_workspace_recovery) return '重跑最终回归'
   if (decision === 'continue_retry') return workspaceRetryLabel(detail)
   if (decision === 'reject') return '驳回当前结果'
   if (decision === 'approve') {
@@ -1142,7 +1162,6 @@ export default function WorkflowRunDetailPage() {
   const [busyGate, setBusyGate] = useState<GateBusyState>(null)
   const [decisionFeedback, setDecisionFeedback] = useState<DecisionFeedback>(null)
   const inFlightGateDecisions = useRef(new Set<number>())
-  const decisionPollTimers = useRef<number[]>([])
   const activeWorkflowRunId = useRef(workflowRunId)
   const [businessOutcomeBusy, setBusinessOutcomeBusy] = useState(false)
   const [activeTab, setActiveTab] = useState<WorkflowTab>('overview')
@@ -1150,9 +1169,12 @@ export default function WorkflowRunDetailPage() {
 
   useEffect(() => {
     activeWorkflowRunId.current = workflowRunId
+    setDecisionFeedback(null)
+    setBusyGate(null)
+    setRecoveryConfirm(null)
+    setDetail(null)
     return () => {
-      decisionPollTimers.current.forEach((timer) => window.clearTimeout(timer))
-      decisionPollTimers.current = []
+      activeWorkflowRunId.current = Number.NaN
       inFlightGateDecisions.current.clear()
     }
   }, [workflowRunId])
@@ -1163,82 +1185,29 @@ export default function WorkflowRunDetailPage() {
     setError(null)
     try {
       const nextDetail = await api.getWorkflowRun(workflowRunId)
+      if (activeWorkflowRunId.current !== workflowRunId) return
       setDetail(nextDetail)
       try {
-        setDefinition(await api.getWorkflowDefinition(nextDetail.workflow_key))
+        const nextDefinition = await api.getWorkflowDefinition(nextDetail.workflow_key)
+        if (activeWorkflowRunId.current === workflowRunId) setDefinition(nextDefinition)
       } catch {
-        setDefinition(null)
+        if (activeWorkflowRunId.current === workflowRunId) setDefinition(null)
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载工作流失败')
+      if (activeWorkflowRunId.current === workflowRunId) setError(err instanceof Error ? err.message : '加载工作流失败')
     } finally {
-      setLoading(false)
+      if (activeWorkflowRunId.current === workflowRunId) setLoading(false)
     }
   }
 
-  function clearDecisionPollTimers() {
-    decisionPollTimers.current.forEach((timer) => window.clearTimeout(timer))
-    decisionPollTimers.current = []
-  }
+  const pollingId = detail?.id === workflowRunId && !loading && !busyGate && isActiveRun(detail)
+    ? workflowRunId : null
 
-  function detailNeedsOperator(nextDetail: DeclarativeWorkflowRunDetail) {
-    const state = String(nextDetail.current_state || '').toLowerCase()
-    const status = String(nextDetail.status || '').toLowerCase()
-    return state === 'awaiting_operator' || status === 'awaiting_operator' || nextDetail.pending_human_gate_count > 0 || Boolean(nextDetail.needs_human)
-  }
-
-  function detailTerminallySucceeded(nextDetail: DeclarativeWorkflowRunDetail) {
-    const state = String(nextDetail.current_state || '').toLowerCase()
-    const status = String(nextDetail.status || '').toLowerCase()
-    return Boolean(nextDetail.is_truly_completed) || ['done', 'completed', 'succeeded'].includes(state) || ['done', 'completed', 'succeeded'].includes(status)
-  }
-
-  function detailTerminallyFailed(nextDetail: DeclarativeWorkflowRunDetail) {
-    const state = String(nextDetail.current_state || '').toLowerCase()
-    const status = String(nextDetail.status || '').toLowerCase()
-    return ['failed', 'error'].includes(state) || ['failed', 'error'].includes(status)
-  }
-
-  function startDecisionStatusPolling(runId: number) {
-    clearDecisionPollTimers()
-    const pollDelays = [1000, 3000, 5000]
-    pollDelays.forEach((delay, index) => {
-      const timer = window.setTimeout(async () => {
-        if (activeWorkflowRunId.current !== runId) return
-        try {
-          const nextDetail = await api.getWorkflowRun(runId)
-          if (activeWorkflowRunId.current !== runId) return
-          setDetail(nextDetail)
-          if (detailNeedsOperator(nextDetail)) {
-            setDecisionFeedback({
-              tone: 'warning',
-              message: 'Agent 已继续尝试，但工作流仍停在人工门禁，请查看新的根因摘要。',
-            })
-            clearDecisionPollTimers()
-            return
-          }
-          if (detailTerminallySucceeded(nextDetail)) {
-            setDecisionFeedback({ tone: 'success', message: '决策已记录，Runner 已推进到完成状态。' })
-            clearDecisionPollTimers()
-            return
-          }
-          if (detailTerminallyFailed(nextDetail)) {
-            setDecisionFeedback({ tone: 'warning', message: '决策已记录，但 Runner 推进后进入失败状态，请查看根因摘要。' })
-            clearDecisionPollTimers()
-            return
-          }
-          setDecisionFeedback({ tone: 'info', message: '决策已记录，Agent 正在继续尝试。' })
-          if (index === pollDelays.length - 1) {
-            setDecisionFeedback({ tone: 'info', message: '决策已记录，等待 Runner 推进或再次阻断。' })
-          }
-        } catch {
-          if (activeWorkflowRunId.current !== runId) return
-          setDecisionFeedback({ tone: 'warning', message: '决策已记录，但状态刷新失败，请手动刷新确认。' })
-        }
-      }, delay)
-      decisionPollTimers.current.push(timer)
-    })
-  }
+  useWorkflowPolling(pollingId, api.getWorkflowRun, next => {
+    setDetail(next)
+    setDecisionFeedback(progressMessage(next))
+    return next
+  }, () => setDecisionFeedback({ tone: 'warning', message: '暂时无法刷新进度，页面将自动重试。' }))
 
   async function decideGate(gate: DeclarativeHumanGate, decision: string) {
     if (!detail) return
@@ -1253,22 +1222,35 @@ export default function WorkflowRunDetailPage() {
         reviewer: 'operator',
         comment: `Operator ${decision} from workflow detail`,
       })
+      if (activeWorkflowRunId.current !== detail.id) return
       setDetail(nextDetail)
-      setDecisionFeedback({ tone: 'info', message: '决策已记录，等待 Runner 推进或再次阻断。' })
-      if (nextDetail.resume_status === 'failed') {
-        toast.error('Gate decision saved, but runner resume failed. Inspect Timeline evidence.')
-        setDecisionFeedback({ tone: 'warning', message: '决策已记录，但 Runner resume 失败，请查看 Timeline evidence。' })
-      } else if (nextDetail.resume_attempted) {
-        toast.success(`Gate decision saved; runner ${nextDetail.resume_status || 'resumed'}.`)
+      if (nextDetail.resume_status === 'queued') {
+        setDecisionFeedback({ tone: 'info', message: '修复任务已排队，页面将自动刷新进度。' })
+      } else if (isActiveRun(nextDetail)) {
+        setDecisionFeedback({ tone: 'info', message: '决策已记录，等待 Runner 推进或再次阻断。' })
+      } else {
+        setDecisionFeedback(progressMessage(nextDetail))
       }
-      startDecisionStatusPolling(detail.id)
     } catch (err) {
-      const message = err instanceof Error ? err.message : '门禁决策失败'
-      setError(message)
-      setDecisionFeedback({ tone: 'error', message })
+      if (activeWorkflowRunId.current !== detail.id) return
+      // A lost response may follow a committed decision. Reconcile via GET only.
+      try {
+        const current = await api.getWorkflowRun(detail.id)
+        if (activeWorkflowRunId.current !== detail.id) return
+        setDetail(current)
+        if (current.human_gates.some(item => item.id === gate.id && item.status !== 'pending')) {
+          setDecisionFeedback(progressMessage(current))
+          return
+        }
+      } catch {
+        if (activeWorkflowRunId.current !== detail.id) return
+      }
+      setDecisionFeedback({ tone: 'error', message: err instanceof Error ? err.message : '门禁决策失败' })
     } finally {
-      inFlightGateDecisions.current.delete(gate.id)
-      setBusyGate(null)
+      if (activeWorkflowRunId.current === detail.id) {
+        inFlightGateDecisions.current.delete(gate.id)
+        setBusyGate(null)
+      }
     }
   }
 

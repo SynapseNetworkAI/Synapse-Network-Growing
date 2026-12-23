@@ -13,16 +13,34 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import sessionmaker
 
+from scripts.growth.local_env import parse_env_line
+
 
 DEFAULT_TEST_DATABASE_URL = (
     "postgresql+psycopg://synapse_growing:synapse_growing_dev@127.0.0.1:54329/"
     "synapse_growing_test"
 )
-TEST_DATABASE_URL = (
-    os.environ.get("OPS_TEST_POSTGRES_URL", "").strip()
-    or os.environ.get("OPS_TEST_DATABASE_URL", "").strip()
-    or DEFAULT_TEST_DATABASE_URL
-)
+_TEST_DB_KEYS = ("OPS_TEST_POSTGRES_URL", "OPS_TEST_DATABASE_URL")
+
+
+def _test_database_url(env_path: Path) -> str:
+    # Both shell overrides take precedence over any local file setting.
+    for key in _TEST_DB_KEYS:
+        if value := os.environ.get(key, "").strip():
+            return value
+    if env_path.is_file():
+        settings = {}
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            entry = parse_env_line(line)
+            if entry and entry[0] in _TEST_DB_KEYS:
+                settings[entry[0]] = entry[1].strip()
+        for key in _TEST_DB_KEYS:
+            if settings.get(key):
+                return settings[key]
+    return DEFAULT_TEST_DATABASE_URL
+
+
+TEST_DATABASE_URL = _test_database_url(Path(__file__).resolve().parents[1] / ".env")
 # Tests own the database schema and reset it aggressively. Never inherit the
 # runtime OPS_DATABASE_URL here, or a local test run can lock/drop the dev DB.
 os.environ["OPS_DATABASE_URL"] = TEST_DATABASE_URL
@@ -35,6 +53,8 @@ def _ensure_postgres_database(database_url: str) -> None:
         raise RuntimeError(
             "Tests require a PostgreSQL OPS_DATABASE_URL/OPS_TEST_POSTGRES_URL"
         )
+    if "dbname" in url.query or "database" in url.query:
+        raise RuntimeError("Test database must be specified only in the URL path")
     database_name = url.database or ""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database_name):
         raise RuntimeError(f"Unsafe PostgreSQL test database name: {database_name!r}")
@@ -224,7 +244,6 @@ def _fake_generate_plan_brief_markdown_with_agent(
 
 
 def _override_get_db():
-    _ensure_test_tables()
     db = TestSession()
     try:
         yield db
@@ -233,7 +252,6 @@ def _override_get_db():
 
 
 def _reset_postgres_schema() -> None:
-    _ensure_test_tables()
     table_names = ", ".join(_quoted_table_name(table) for table in Base.metadata.tables.values())
     if not table_names:
         return
@@ -259,19 +277,19 @@ def _rebuild_postgres_schema() -> None:
         _reset_postgres_schema()
 
 
-def _drop_postgres_schema() -> None:
+@pytest.fixture(scope="session", autouse=True)
+def postgres_schema():
+    """Create and migrate the isolated test database only once per pytest session."""
+    Base.metadata.create_all(bind=TEST_ENGINE)
+    _migrate(TEST_ENGINE)
+    yield
     TEST_ENGINE.dispose()
     APP_ENGINE.dispose()
 
 
-def _ensure_test_tables() -> None:
-    Base.metadata.create_all(bind=TEST_ENGINE)
-    _migrate(TEST_ENGINE)
-
-
 @pytest.fixture(autouse=True)
 def setup_db():
-    """Create all tables before each test, drop after."""
+    """Reset rows and sequences for each case, including tests using the API."""
     app.dependency_overrides[get_db] = _override_get_db
     _rebuild_postgres_schema()
     with (
@@ -293,13 +311,11 @@ def setup_db():
         patch("server.services.social.publishing.SessionLocal", TestSession),
     ):
         yield
-    _drop_postgres_schema()
     app.dependency_overrides.clear()
 
 
 @pytest.fixture
 def db_session():
-    _ensure_test_tables()
     db = TestSession()
     try:
         yield db
@@ -315,9 +331,23 @@ def client():
 @pytest.fixture
 def synced_client(client):
     """Client with agents already loaded."""
-    _ensure_test_tables()
     db = TestSession()
     ensure_agents_loaded(db)
     db.commit()
     db.close()
     return client
+
+
+@pytest.fixture
+def workflow_patch(monkeypatch):
+    """Keep state-machine tests independent of live CLI calls and the developer checkout."""
+    def patch_result(ctx, steps):
+        return {
+            "changed_files": ["src/repair.py"],
+            "changed_files_count": 1,
+            "modified_files": ["src/repair.py"],
+            "diff_summary": "src/repair.py | 1 +",
+            "planned_change_only": False,
+        }
+
+    monkeypatch.setattr("server.services.workflows.declarative.generate_patch", patch_result)

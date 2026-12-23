@@ -1,0 +1,7 @@
+{
+  "name": "synapse-network-growing",
+  "private": true,
+  "scripts": {
+    "dev": "node scripts/local/dev.mjs"
+  }
+}

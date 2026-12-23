@@ -8,16 +8,16 @@ Load this when touching CI, PRs, tests, coverage, linting, code quality, line co
 2. Full gate can be split in CI with `PR_CHECKS_PHASE=quality|backend|dashboard|all`, but the combined phases must equal `all`.
 3. PR CI uses `scripts/ci/ci_scope.py` for scoped checks. Unclear scope or workflow/dependency/schema/migration/non-classifier CI gate changes upgrade to full gate.
 4. Docs-only scope does not install dashboard dependencies or run backend pytest. Dashboard-only scope skips backend pytest. Backend-only scope skips dashboard tests/build. Backend-only scope defaults to `backend-targeted`: run static quality, compile changed Python files, and execute mapped tests from `scripts/ci/backend_targeted_tests.py`; `backend-full` is reserved for main, nightly, manual full, migrations/schema, release/workflow/security/finance, and CI gate changes.
-5. Local pre-push defaults to `scripts/ci/local_pr_checks.sh --scope auto`; use `SYNAPSE_CI_SCOPE=full` for major changes or release prep.
+5. Git pushes do not invoke repository hooks or local CI. Operators can run `bash scripts/ci/local_pr_checks.sh --scope auto` or select `--scope full` explicitly.
 6. GitHub branch protection must not require removed remote workflow checks. Local CI evidence is recorded in `local_ci_runs` / `local_ci_events`.
 7. Local CI should reuse local pip, yarn, uv, and Docker caches, but lockfile changes must still invalidate dependency assumptions.
 8. Local runner tools such as `rg` and `uv` must be available before running gates; fail closed with a clear diagnostic if a required tool is missing.
 9. Local CI is the execution path. Remote runners are not the default merge or deploy backstop.
 10. Python runtime is detected dynamically. Do not hardcode one machine's virtualenv as the only valid path.
 11. Diff coverage must use a valid merge-base; fetch stale `origin/main` before judging coverage.
-12. `--no-verify` can bypass only local hooks. It is not a qualified delivery result; a recorded local CI run remains the backstop.
+12. A successful push only confirms Git transport. Use a recorded local CI run for validation evidence.
 
-## Push Quality Gates V2
+## Local Quality Gates V2
 
 1. `scripts/ci/code_quality_gates.sh` must cover typecheck, lint, complexity, line-count, duplicate code, secret scan, SAST, dependency audit, and branch-protection diagnostic.
 2. Dependency audit can be skipped only in scoped PRs by risk policy; full gate must run it.
@@ -57,4 +57,4 @@ Load this when touching CI, PRs, tests, coverage, linting, code quality, line co
 1. PR body is reviewer-first: business summary, safety/review reason, human merge checklist, then evidence or links.
 2. Long evidence, logs, retry history, and raw output should be folded or linked.
 3. PR descriptions and GitHub comments must use real Markdown line breaks, not literal `\n` escape sequences.
-4. If CI fails because of local runtime corruption, fix the hook/runtime path when possible; if using `--no-verify`, document what passed and why the local hook was bypassed.
+4. If CI fails because of local runtime corruption, repair the runtime and document the validation result.

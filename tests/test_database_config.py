@@ -100,3 +100,40 @@ def test_social_x_read_budget_schema_is_postgres_compatible(db_session) -> None:
         },
     ).scalar_one()
     assert count == 1
+
+
+def test_pytest_database_precedence(tmp_path, monkeypatch):
+    from tests.conftest import DEFAULT_TEST_DATABASE_URL, _test_database_url
+
+    env = tmp_path / ".env"
+    monkeypatch.delenv("OPS_TEST_POSTGRES_URL", raising=False)
+    monkeypatch.delenv("OPS_TEST_DATABASE_URL", raising=False)
+    assert _test_database_url(env) == DEFAULT_TEST_DATABASE_URL
+    env.write_text("OPS_DATABASE_URL=postgresql://localhost/postgres\n")
+    assert _test_database_url(env) == DEFAULT_TEST_DATABASE_URL
+    env.write_text("OPS_TEST_DATABASE_URL=postgresql://localhost/legacy_test\n")
+    assert _test_database_url(env).endswith("/legacy_test")
+    with env.open("a") as file:
+        file.write('export OPS_TEST_POSTGRES_URL="postgresql://localhost/local_test"\n')
+    assert _test_database_url(env).endswith("/local_test")
+    monkeypatch.setenv("OPS_TEST_DATABASE_URL", "postgresql://localhost/ci_test")
+    assert _test_database_url(env).endswith("/ci_test")
+    monkeypatch.setenv("OPS_TEST_POSTGRES_URL", "postgresql://localhost/override_test")
+    assert _test_database_url(env).endswith("/override_test")
+
+
+def test_pytest_database_rejects_development_target():
+    import pytest
+    from tests.conftest import _ensure_postgres_database
+
+    for target in ("postgres", "app_test?dbname=postgres", "app_test?database=postgres"):
+        with pytest.raises(RuntimeError, match="database"):
+            _ensure_postgres_database(f"postgresql://localhost/{target}")
+
+
+def test_pytest_engines_share_isolated_database(db_session):
+    from tests.conftest import APP_ENGINE, TEST_ENGINE
+
+    name = db_session.scalar(text("SELECT current_database()"))
+    assert name.startswith("test_") or name.endswith("_test")
+    assert APP_ENGINE.url.database == TEST_ENGINE.url.database == name

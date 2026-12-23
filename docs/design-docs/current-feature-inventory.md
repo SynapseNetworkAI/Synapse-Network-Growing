@@ -20,7 +20,7 @@
 6. Minor revision 保存，用于非断代微调。
 7. Manifest History 全量分页与搜索，支持按 cycle label、version name、goal key、status 查询。
 8. Planner Sweep 读取 active manifest、compact goal map 与聚合状态，只生成 `RequirementCandidate`。
-9. Candidate 支持 approve、reject、materialize。
+9. Candidate 支持 approve、reject、materialize。对 Planner 生成失败的候选执行重试时，仅重新规划对应的活跃 Goal。通过验收校验后生成关联原记录的 pending 候选。
 10. Materialized requirement 继承 `operating_manifest_id`、`goal_key`、`requirement_candidate_id`。
 11. Drop Goal safe halt：
    - pending / approved candidates 会 suppressed。
@@ -77,13 +77,13 @@
 8. Atom invocation 和 workflow artifact 保存证据链。
 9. Loop 必须有 retry budget，预算耗尽进入 `awaiting_operator` 或失败终态。
 10. 首批 workflow 包含 `agent_self_repair` 与 `gateway_reliability_repair`。
-11. `agent_self_repair` verify 阶段会执行 Planner-generated acceptance commands，并用硬超时、command artifacts 与 `acceptance_matrix` blackboard 状态暴露运行进度和失败原因。
+11. `agent_self_repair` 的编码阶段在独立 Git 副本中生成文件，检查项目写入策略与真实差异后应用补丁。验收失败时，下一轮编码会收到失败命令与输出摘要。仅验证任务跳过写入。verify 阶段会执行 Planner-generated acceptance commands，并用硬超时、command artifacts 与 `acceptance_matrix` blackboard 状态暴露运行进度和失败原因。
 12. Acceptance matrix evidence 当前按同一 `workflow_run_id` 归属校验；timestamp-level evidence scoping 是 v2，不属于当前实现。
-13. Push / PR 质量门禁已切换为 CLI-first 本地 CI：`scripts/local/ci.sh` 读取当前 repo / branch / commit，调用 `POST /api/ci/runs` 创建 `local_ci_runs(status=requested)`，随后立即运行 `scripts/local/run_ci_worker.py --once --run-id <id>`。Worker 复用 chunked log writer，将 stdout / stderr 写入 `local_ci_events`，终端保留实时输出，Ops Console 保留审计记录。`scripts/ci/local_pr_checks.sh --scope auto|full` 仍是本地 checks source of truth；Backend scoped check 默认进入 `backend-targeted`，通过 `scripts/ci/backend_targeted_tests.py` 按 changed files 选择映射测试；例如 `server/services/scheduling/**` 只跑 `tests/test_weekly_repo_hygiene_review.py` 加基础 CI/quality/py_compile。`backend-full` 只保留给 main、manual full、migration/schema、release/runtime/security/finance、CI gate 等高风险改动。
+13. Git 推送不再自动运行检查。仓库不安装 Git 钩子。工作流最终回归与手动本地 CI 独立保留。`scripts/local/ci.sh` 读取当前 repo / branch / commit，调用 `POST /api/ci/runs` 创建 `local_ci_runs(status=requested)`，随后立即运行 `scripts/local/run_ci_worker.py --once --run-id <id>`。Worker 复用 chunked log writer，将 stdout / stderr 写入 `local_ci_events`，终端保留实时输出，Ops Console 保留审计记录。`scripts/ci/local_pr_checks.sh --scope auto|full` 仍是本地 checks source of truth；Backend scoped check 默认进入 `backend-targeted`，通过 `scripts/ci/backend_targeted_tests.py` 按 changed files 选择映射测试；例如 `server/services/scheduling/**` 只跑 `tests/test_weekly_repo_hygiene_review.py` 加基础 CI/quality/py_compile。`backend-full` 只保留给 main、manual full、migration/schema、release/runtime/security/finance、CI gate 等高风险改动。
 14. GitHub 仓库只承担代码托管和 PR review，不再运行 required GitHub workflow checks。Branch protection 必须移除已删除 workflow check 要求；v1 的合并保护由 operator 在本地执行 `scripts/local/ci.sh` 并在 PR 描述/评论中记录结果。
 15. 本地 CI 使用本机 pip / yarn / uv cache 和 repo 内工具脚本，不再消耗 GitHub-hosted runner minutes。Ops Console 通过 `local_ci_runs/local_ci_events` 展示历史、状态和完整日志。
-16. Push Quality Gates v2 已加入 typecheck/lint、复杂度、行数 ratchet、重复代码、secret scan、Bandit、dependency audit 与 branch protection diagnostic；现有 >500 行 legacy 文件通过 `quality/quality_baseline.json` 固定基线，后续变更不得继续膨胀；dependency audit 在 scoped PR 中按风险运行，full gate 必须执行。
-17. `scripts/ci/source_quality_checks.py` 是 Push Quality Gates 的 source API shape 门禁：核心 Planning / Social / Releases public service surface 不允许返回裸 `dict` / `Dict[str, Any]` / `Mapping[str, Any]` 或前端 `Promise<Record<string, unknown>>`，必须返回 typed result object；raw maps 仅允许保留在 request/payload/metadata/blackboard 字段和 private helper 中；历史债务进入 `scripts/ci/source_quality_baseline.json`，普通 PR 不新增 baseline。
+16. 本地 CI 已加入 typecheck/lint、复杂度、行数 ratchet、重复代码、secret scan、Bandit、dependency audit 与 branch protection diagnostic；现有 >500 行 legacy 文件通过 `quality/quality_baseline.json` 固定基线，后续变更不得继续膨胀；dependency audit 在 scoped PR 中按风险运行，full gate 必须执行。
+17. `scripts/ci/source_quality_checks.py` 是本地 CI 的 source API shape 门禁：核心 Planning / Social / Releases public service surface 不允许返回裸 `dict` / `Dict[str, Any]` / `Mapping[str, Any]` 或前端 `Promise<Record<string, unknown>>`，必须返回 typed result object；raw maps 仅允许保留在 request/payload/metadata/blackboard 字段和 private helper 中；历史债务进入 `scripts/ci/source_quality_baseline.json`，普通 PR 不新增 baseline。
 18. 新增内置 workflow definition `x_official_account_content_ops`：Agent 只生成 X 官方账号内容草稿并运行内容风险检查，随后停在人类审核边界；外部发布不由 workflow 自动触发。
 
 ## 4. Human Gate And Release
@@ -245,7 +245,9 @@
 5. Codex CLI / SDK 与 OpenAI Responses 保留为 planner/runtime provider 能力，通过 adapter 或 declarative atom 使用。
 6. Workflow runtime session 现在记录 workspace trust：Kill 后写入 `dirty_after_kill` / `requires_workspace_recovery`，`continue_retry` 之前会运行 Workspace Recovery Preflight；只有 workflow-owned worktree 或匹配的 `ops/` / `codex/` branch 才允许自动 `git reset --hard HEAD && git clean -fd`，用户主工作区会进入 Human Review。
 7. Workflow detail 的 Gates & Delivery 会展示 Workspace Recovery badge、repo / branch 和 preflight 日志摘要；需要恢复时按钮文案为 `Recover Workspace & Retry`，并使用居中确认 Modal。
-8. 旧 `/api/tasks`、`/api/approvals`、fixed-step orchestrator 包和 legacy task runner 已退役；新增功能不得重新引入旧 TaskBoard / workflow step 主链。
+8. 工作流门禁“继续修复”通过工作区检查后异步排队。同一门禁只执行一次，需求页与工作流页自动刷新至完成、失败或再次等待人工判断。
+   本地显式启用 `OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED` 后，调度器读取最终回归的退出码。超时或失败时可保留补丁、重跑最终回归。通过后，纯验证任务同步完成需求，代码交付任务进入 PR 交付及人工审核。
+9. 旧 `/api/tasks`、`/api/approvals`、fixed-step orchestrator 包和 legacy task runner 已退役；新增功能不得重新引入旧 TaskBoard / workflow step 主链。
 
 ## 9. Documentation And Evidence
 

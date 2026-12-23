@@ -34,6 +34,7 @@ from server.database import (
     WorkflowStateEventRow,
     utcnow,
 )
+from server.services.workflows.coder import generate_patch
 from server.services.delivery.pull_request import sync_requirement_review_pr
 from server.services.delivery.vcs import execute_requirement_delivery_vcs
 from server.services.requirements.acceptance import (
@@ -44,7 +45,7 @@ from server.services.requirements.acceptance import (
 )
 from server.services.runtime.alerting import bounded_lark_excerpt, build_ops_url, deliver_policy_notification, notification_service_label
 from server.services.workflows.acceptance_runtime import acceptance_execution_command
-from server.services.workflows.gate_resume import previous_state_before_gate
+from server.services.workflows.gate_resume import queue_retry, resume_inline
 
 
 class WorkflowSpecError(ValueError):
@@ -56,11 +57,7 @@ class WorkflowRuntimeError(RuntimeError):
 
 
 def _launch_final_regression_runner(runner_command: list[str], env: dict[str, str]) -> subprocess.Popen:
-    """Launch the detached final-regression runner.
-
-    Kept as a narrow seam so tests can replace only the background launcher
-    without mutating the global subprocess module used by normal commands.
-    """
+    """Launch detached CI without tying its lifetime to the worker."""
     return subprocess.Popen(
         runner_command,
         cwd=str(config.PROJECT_ROOT),
@@ -199,6 +196,8 @@ def build_agent_self_repair_workflow_spec() -> dict[str, Any]:
                 "output_key": "patch_result",
                 "output_schema": "schemas/ops_self_repair_patch.schema.json",
                 "transitions": [
+                    {"if": "patch_result.blocked", "goto": "awaiting_operator"},
+                    {"if": "patch_result.verification_only", "goto": "verify"},
                     {"if": "patch_result.changed_files_count > 0", "goto": "verify"},
                     {"if": "counters.patch_attempts >= limits.max_patch_attempts", "goto": "awaiting_operator"},
                 ],
@@ -1263,25 +1262,40 @@ def default_atom_registry() -> AtomRegistry:
         return int(artifact.id)
 
     def _ops_self_repair_coder(ctx: WorkflowContext) -> dict[str, Any]:
-        changed_files = ["server/services/workflows/declarative.py"]
-        diff_summary = "Planned self-repair patch scoped to workflow observability/runtime behavior."
-        artifact_id = _file_change_summary_artifact(ctx, changed_files=changed_files, diff_summary=diff_summary)
+        if _workflow_expected_outcome(ctx) == "verification_only":
+            return {
+                "status": "completed",
+                "summary": "Verification only; coding skipped",
+                "writes": {"patch_result": {"verification_only": True, "changed_files_count": 0}},
+            }
+        try:
+            patch = dict(generate_patch(ctx, _acceptance_steps_for_requirement(ctx.requirement)))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            previous = ctx.blackboard.get("patch_result") or {}
+            return {
+                "status": "failed",
+                "summary": f"Coder blocked: {reason}",
+                "writes": {"patch_result": {
+                    "blocked": True, "failure_summary": reason, "changed_files_count": 0,
+                    "file_hashes": previous.get("file_hashes", {}),
+                }},
+            }
+        artifact = _create_workflow_artifact(
+            ctx.db,
+            workflow_run_id=int(ctx.workflow_run.id),
+            artifact_type="workflow_file_change_summary",
+            state_key=ctx.state_key,
+            atom_key="ops_self_repair_coder",
+            content_summary=f"Applied {patch['changed_files_count']} verified file changes",
+            human_readable_body=patch["diff_summary"],
+            machine_readable_payload=patch,
+        )
         return {
             "status": "completed",
-            "summary": "Prepared self-repair patch guidance",
-            "writes": {
-                "patch_result": {
-                    "changed_files_count": len(changed_files),
-                    "changed_files": changed_files,
-                    "modified_files": changed_files,
-                    "added_files": [],
-                    "deleted_files": [],
-                    "diff_summary": diff_summary,
-                    "planned_change_only": True,
-                    "patch_artifact_id": artifact_id,
-                }
-            },
-            "artifacts": [artifact_id],
+            "summary": artifact.content_summary,
+            "writes": {"patch_result": {**patch, "patch_artifact_id": int(artifact.id)}},
+            "artifacts": [int(artifact.id)],
         }
 
     registry.register("ops_self_repair_coder", _ops_self_repair_coder)
@@ -1317,10 +1331,10 @@ def default_atom_registry() -> AtomRegistry:
                     purpose="Verify the self-repair runtime module still compiles.",
                 )
             )
+        fixed_check_passed = all(int(item.get("exit_code") or 0) == 0 for item in command_results)
         matrix: dict[str, Any] | None = None
         if acceptance_steps:
             matrix = _run_acceptance_matrix(ctx, steps=acceptance_steps, command_results=command_results)
-        fixed_check_passed = all(int(item.get("exit_code") or 0) == 0 for item in command_results)
         status = "passed" if fixed_check_passed and (not matrix or matrix.get("status") == "passed") else "failed"
         failure_summary = ""
         if not fixed_check_passed:
@@ -1348,18 +1362,13 @@ def default_atom_registry() -> AtomRegistry:
         log_path = runtime_dir / f"{token}.log"
         exit_code_path = runtime_dir / f"{token}.exit_code"
         runner_path = config.PROJECT_ROOT / "scripts" / "ci" / "ci_runner.py"
-        command = [sys.executable, "-m", "pytest", "-q"]
+        command = [sys.executable, "-m", "pytest", "-v", "--tb=short"]
         runner_command = [
-            sys.executable,
-            str(runner_path),
-            "--timeout-seconds",
-            str(config.CI_FINAL_REGRESSION_TIMEOUT_SECONDS),
-            "--log-path",
-            str(log_path),
-            "--exit-code-path",
-            str(exit_code_path),
-            "--",
-            *command,
+            sys.executable, str(runner_path),
+            "--timeout-seconds", str(config.CI_FINAL_REGRESSION_TIMEOUT_SECONDS),
+            "--log-path", str(log_path),
+            "--exit-code-path", str(exit_code_path),
+            "--", *command,
         ]
         env = os.environ.copy()
         env["PYTHONPATH"] = str(config.PROJECT_ROOT)
@@ -2001,6 +2010,7 @@ def run_workflow_state_machine(
     spec: Mapping[str, Any],
     registry: AtomRegistry,
     initial_blackboard: Mapping[str, Any] | None = None,
+    commit_progress: bool = False,
 ) -> WorkflowRunResult:
     """Run a declarative workflow until it reaches a terminal state."""
 
@@ -2076,6 +2086,11 @@ def run_workflow_state_machine(
                 blackboard=dict(blackboard),
             )
 
+        if commit_progress:
+            # Only the independently claimed background worker owns this transaction.
+            db.commit()
+            if workflow_run.status != "running":
+                raise WorkflowRuntimeError("Workflow stopped before the next atom")
         _execute_state_atom(db, requirement, workflow_run, spec, current_state, state, registry, blackboard)
         next_state = _select_next_state(db, workflow_run, current_state, state, blackboard, spec)
         current_state = next_state
@@ -2375,55 +2390,7 @@ def resume_workflow_after_gate_decision(
             _mark_requirement_for_run_decision(run, status="failed")
             result.update({"resume_status": "rejected", "workflow_status_after_resume": run.status, "next_state": run.current_state})
         elif normalized == "continue_retry":
-            spec = built_in_workflow_specs().get(str(run.workflow_key or ""))
-            if not isinstance(spec, Mapping):
-                raise WorkflowRuntimeError(f"unknown workflow_key: {run.workflow_key}")
-            retry_state = previous_state_before_gate(
-                db,
-                run,
-                gate,
-                default_state=str(spec.get("initial_state") or gate.state_key),
-            )
-            blackboard["current_state"] = retry_state
-            run.current_state = retry_state
-            run.status = "pending"
-            run.resolution = "operator_continue_retry"
-            run.completed_at = None
-            _mark_requirement_for_run_decision(run, status="executing")
-            _persist_blackboard(db, run, retry_state, blackboard)
-            db.flush()
-            before_gate_ids = {
-                int(row.id)
-                for row in db.query(HumanGateRequestRow.id)
-                .filter(HumanGateRequestRow.workflow_run_id == int(run.id))
-                .all()
-            }
-            run_workflow_state_machine(
-                db,
-                workflow_run=run,
-                spec=spec,
-                registry=default_atom_registry(),
-                initial_blackboard=blackboard,
-            )
-            if run.status == "succeeded":
-                _mark_requirement_for_run_decision(run, status="completed")
-            elif run.status == "awaiting_operator":
-                _mark_requirement_for_run_decision(run, status="awaiting_operator")
-            new_gate = (
-                db.query(HumanGateRequestRow)
-                .filter(HumanGateRequestRow.workflow_run_id == int(run.id), HumanGateRequestRow.status == "pending")
-                .order_by(HumanGateRequestRow.id.desc())
-                .first()
-            )
-            created_gate_id = int(new_gate.id) if new_gate is not None and int(new_gate.id) not in before_gate_ids else None
-            result.update(
-                {
-                    "resume_status": "resumed",
-                    "workflow_status_after_resume": str(run.status or ""),
-                    "next_state": str(run.current_state or ""),
-                    "created_gate_id": created_gate_id,
-                }
-            )
+            resume_inline(db, gate, blackboard, result)
         return result
     except Exception as exc:
         run.status = "failed"
@@ -2450,15 +2417,20 @@ def decide_human_gate(
     decision: str,
     reviewer: str = "operator",
     comment: str = "",
+    defer_retry: bool = False,
 ) -> HumanGateRequestRow:
     """Record an operator decision for a pending human gate."""
 
-    gate = db.query(HumanGateRequestRow).filter(HumanGateRequestRow.id == gate_id).first()
+    gate = db.query(HumanGateRequestRow).filter_by(id=gate_id).with_for_update().first()
     if gate is None:
         raise WorkflowRuntimeError(f"human gate not found: {gate_id}")
     normalized = str(decision or "").strip().lower()
     if normalized not in {"approve", "reject", "continue_retry"}:
         raise WorkflowRuntimeError("decision must be approve, reject, or continue_retry")
+    if gate.status != "pending":
+        if gate.status == "decided" and gate.decision == normalized:
+            return gate
+        raise WorkflowRuntimeError("human gate already decided")
     gate.status = "decided"
     gate.decision = normalized
     gate.decided_by = reviewer
@@ -2474,7 +2446,10 @@ def decide_human_gate(
         "decided_at": gate.decided_at.isoformat(),
     }
     state_before_decision = str(run.current_state or gate.state_key or "awaiting_operator")
-    resume_result = resume_workflow_after_gate_decision(db, gate=gate, decision=normalized, blackboard=blackboard)
+    if defer_retry and normalized == "continue_retry":
+        resume_result = queue_retry(db, gate, blackboard)
+    else:
+        resume_result = resume_workflow_after_gate_decision(db, gate=gate, decision=normalized, blackboard=blackboard)
     decision_event = {
         "gate_id": int(gate.id),
         "decision": normalized,
@@ -2899,16 +2874,23 @@ def _workflow_root_cause_fields(
     acceptance = blackboard.get("acceptance_matrix") if isinstance(blackboard.get("acceptance_matrix"), Mapping) else {}
     verification = blackboard.get("verification") if isinstance(blackboard.get("verification"), Mapping) else {}
     pr = blackboard.get("pr") if isinstance(blackboard.get("pr"), Mapping) else {}
+    ci = blackboard.get("ci") if isinstance(blackboard.get("ci"), Mapping) else {}
+    if ci.get("status") == "failed":
+        excerpt = bounded_lark_excerpt(ci.get("ci_log_tail") or ci.get("error") or workflow_run.resolution)
+        return {"root_cause_kind": "ci_failed", "root_cause": excerpt, "error_excerpt": excerpt}
     candidates = (
+        ("coding_failed", (blackboard.get("patch_result") or {}).get("failure_summary")),
         ("acceptance_matrix_failed", acceptance.get("failure_summary")),
         ("verification_failed", verification.get("failure_summary") or verification.get("error_excerpt")),
-        ("pr_creation_failed", pr.get("failure_summary") or pr.get("error_excerpt") or pr.get("error")),
+        ("pr_creation_failed", pr.get("failure_summary") or pr.get("error_excerpt") or pr.get("error") or pr.get("blockers") or ""),
     )
     for kind, value in candidates:
         excerpt = bounded_lark_excerpt(value)
         if excerpt:
             return {"root_cause_kind": kind, "root_cause": excerpt, "error_excerpt": excerpt}
 
+    if pr.get("created") or (ci.get("status") == "passed" and not pr.get("failed")):
+        return {}
     failed_command = _latest_failed_command_excerpt(db, int(workflow_run.id))
     if failed_command is not None:
         kind, excerpt = failed_command
@@ -2949,6 +2931,16 @@ def _humanize_workflow_blocker(
 
     text = _workflow_blocker_text(workflow_run, blackboard, gate)
     kind = str(root_cause.get("root_cause_kind") or "")
+    if not kind and (blackboard.get("pr") or {}).get("created") and gate:
+        return "草稿 PR 已创建，等待人工审核。", "请检查 PR 和验收证据后再确认。", "待审核"
+    if workflow_run.resolution == "ci_timeout_needs_human":
+        return "最终回归测试超时。", "检查测试耗时后重跑最终回归，已生成的补丁会保留。", "回归超时"
+    if kind == "coding_failed":
+        return (
+            "编码阶段未生成可验证的补丁，已停止执行。",
+            "查看编码错误和工作区状态，处理阻塞后再重试。",
+            "已暂停等待指示",
+        )
     if "delivery_branch_rebase_conflict" in text:
         return (
             "PR 分支与远端发生冲突，需要人工处理 rebase。",
@@ -2961,12 +2953,8 @@ def _humanize_workflow_blocker(
             "先查看 PR / VCS 错误摘要；如果是临时问题，可以让 Agent 继续重试。",
             "已暂停等待指示",
         )
-    if "ci_failed" in text or "final_regression" in text and "failed" in text:
-        return (
-            "最终回归测试失败，系统已停止自动推进。",
-            "查看失败摘要；确认是否继续让 Agent 修复，或人工处理后再放行。",
-            "已暂停等待指示",
-        )
+    if kind == "ci_failed" or "ci_failed" in text or "final_regression" in text and "failed" in text:
+        return "最终回归测试失败，系统已停止自动推进。", "请检查失败日志，修复后重跑最终回归。", "已暂停等待指示"
     if kind == "acceptance_matrix_failed" or "acceptance_matrix" in text and "failed" in text:
         return (
             "验收矩阵未通过，系统不能证明任务已完成。",
@@ -3033,8 +3021,26 @@ def _operator_decision_summary(
         tone = "blocked"
     elif status in {"succeeded", "completed", "done"}:
         tone = "ok"
-    elif status in {"running", "pending"}:
+    elif status in {"running", "pending", "awaiting_ci", "processing_ci_result"}:
         tone = "running"
+        root_cause = {}
+        status_label = "已排队" if status == "pending" else "运行中"
+        what_happened = {
+            "patch": "Agent 正在生成修复补丁。",
+            "verify": "正在执行验收检查。",
+            "awaiting_ci": "正在等待最终回归测试。",
+            "open_pr": "回归已通过，正在交付代码并同步草稿 PR。",
+            "processing_ci_result": "正在处理回归测试结果。",
+        }.get(workflow_run.current_state, "工作流正在执行。")
+        if status == "pending":
+            what_happened = "任务已排队，等待后台执行。"
+        recommended_next_action = "页面将自动更新进度，无需重复提交。"
+        if status == "awaiting_ci" and config.ENV == "local" and not config.CI_STATUS_SWEEP_SCHEDULER_ENABLED:
+            recommended_next_action = "本地未启用回归结果轮询。请运行 ci_status_sweep 或启用 OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED。"
+    elif workflow_run.resolution == "resume_failed":
+        tone, status_label = "blocked", "恢复失败"
+        root_cause = {"root_cause_kind": "resume_failed", "root_cause": blackboard.get("resume_error")}
+        what_happened, recommended_next_action = "后台恢复执行失败。", "请检查时间线中的失败记录。"
     if root_cause.get("root_cause_kind") in {"acceptance_matrix_failed", "verification_failed", "pr_creation_failed", "command_failed"}:
         tone = "blocked"
 

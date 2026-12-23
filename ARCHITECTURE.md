@@ -199,10 +199,10 @@ High evidence does not bypass high risk.
 8. Acceptance Matrix Is Executable Contract: Planner-generated `execution_acceptance_steps.required_commands` must run in workflow verify, and `verification.status=passed` must depend on `acceptance_matrix.status=passed`.
 9. Timeout mandatory, liveness diagnostic only: Planner-generated acceptance commands must run with deterministic hard timeouts. Liveness and heartbeat fields are diagnostic only; they never replace exit-code evidence or timeout failure.
 10. Default smoke tests cannot replace the Planner contract. Guardrails, `py_compile`, and full pytest are system baselines; they do not satisfy requirement-specific acceptance steps unless those steps have matching evidence in the same `workflow_run_id`.
-11. Push Quality Gates v2 are part of the fail-closed delivery contract. `scripts/ci/pr_checks.sh` must run the same local and CI quality bundle: repo guardrails, `scripts/ci/code_quality_gates.sh`, backend tests, Python diff coverage, dashboard tests/build, security scans, dependency audits, and whitespace checks.
+11. Local CI runs independently of Git push. The repository does not install Git hooks. `scripts/ci/pr_checks.sh` must run the same local and CI quality bundle: repo guardrails, `scripts/ci/code_quality_gates.sh`, backend tests, Python diff coverage, dashboard tests/build, security scans, dependency audits, and whitespace checks.
 12. Static quality is ratcheted, not hand-waved. New production source files must stay at or below 500 lines, new test files at or below 900 lines, legacy files above those limits must not grow, and large new Python functions must be extracted before merge.
 13. Complexity, duplication, lint, typecheck, and security gates must fail closed for new or changed code. Historical debt may be baselined only when the baseline prevents growth and gives a clear path to reduction.
-14. Branch protection cannot be claimed unless GitHub enforces it. When private-repo plan limits return 403 or rulesets are unavailable, the system must report that enforcement is diagnostic-only and rely on pre-push plus GitHub Actions until required checks can be made mandatory.
+14. Branch protection cannot be claimed unless GitHub enforces it. When private-repo plan limits return 403 or rulesets are unavailable, the system must report that enforcement is diagnostic-only and use recorded local CI evidence.
 
 ## 8. Frontend Constraints
 

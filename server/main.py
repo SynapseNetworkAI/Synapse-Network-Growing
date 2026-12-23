@@ -61,6 +61,7 @@ from server.services.runtime.notification_dispatcher import NotificationDispatch
 from server.services.scheduling.cost_control_scheduler import CostControlScheduler
 from server.services.social.scheduler import XSocialSweepScheduler
 from server.services.workflows.ci_scheduler import CiStatusSweepScheduler
+from server.services.workflows.gate_retry_worker import recover_queued_retries
 
 setup_ops_logging(
     log_level=config.LOG_LEVEL,
@@ -87,6 +88,7 @@ async def lifespan(app: FastAPI):
     init_db()
     migrate_mcp_server_release_schema(engine)
     migrate_mcp_surface_config_schema(engine)
+    recover_queued_retries()
     db = SessionLocal()
     try:
         ensure_default_mcp_server(db)

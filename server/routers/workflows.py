@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
-from server.database import RequirementRow, get_db
+from server.database import HumanGateRequestRow, RequirementRow, get_db
+from server.services.workflows import gate_retry_worker
 from server.services.workflows.declarative import (
     WorkflowRuntimeError,
     WorkflowSpecError,
@@ -317,10 +318,23 @@ def decide_workflow_human_gate_endpoint(
     workflow_run_id: int,
     gate_id: int,
     body: HumanGateDecisionRequest,
+    response: Response,
     db: Session = Depends(get_db),
 ):
     try:
-        if str(body.decision or "").strip().lower() == "continue_retry":
+        decision = body.decision.strip().lower()
+        gate = db.query(HumanGateRequestRow).filter_by(
+            id=gate_id, workflow_run_id=workflow_run_id
+        ).with_for_update().one_or_none()
+        if gate is None:
+            raise HTTPException(status_code=404, detail="Gate not found for workflow")
+        if gate.status != "pending":
+            if gate.status != "decided" or gate.decision != decision:
+                raise HTTPException(status_code=409, detail="Gate already decided")
+            return _detail_with_workspace_recovery(db, workflow_run_id)
+        if gate.workflow_run.status != "awaiting_operator":
+            raise HTTPException(status_code=409, detail="Workflow is no longer awaiting a decision")
+        if decision == "continue_retry":
             recovery = recover_workspace_before_retry(db, workflow_run_id)
             if recovery.recovery_status in {"failed", "human_review"}:
                 db.commit()
@@ -330,16 +344,17 @@ def decide_workflow_human_gate_endpoint(
         gate = decide_human_gate(
             db,
             gate_id=gate_id,
-            decision=body.decision,
+            decision=decision,
+            defer_retry=True,
             reviewer=body.reviewer,
             comment=body.comment,
         )
-        if int(gate.workflow_run_id) != int(workflow_run_id):
-            db.rollback()
-            raise HTTPException(status_code=404, detail="human gate does not belong to workflow run")
-        db.commit()
         detail = _detail_with_workspace_recovery(db, workflow_run_id)
         detail.update(getattr(gate, "_resume_result", {}) or {})
+        db.commit()
+        if decision == "continue_retry":
+            gate_retry_worker.submit_retry(workflow_run_id, gate_id)
+            response.status_code = 202
         return detail
     except HTTPException:
         raise

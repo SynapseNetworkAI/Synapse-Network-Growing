@@ -83,7 +83,51 @@ The local backend expects Python 3.14+ through the shared workspace virtualenv:
 /Users/cliff/workspace/agent/.venv/bin/pip install -r requirements.txt
 ```
 
-Common local commands:
+### Start the dashboard and API
+
+Set `OPS_DATABASE_URL` in the ignored root `.env` to your existing PostgreSQL
+database. An exported value takes precedence. Install dashboard dependencies
+once with `yarn --cwd dashboard install --frozen-lockfile`, then run from the
+repository root:
+
+```bash
+yarn dev
+```
+
+Open [the dashboard](http://127.0.0.1:9700) or check [API health](http://127.0.0.1:9600/health).
+The launcher uses the existing database without starting containers. Ctrl+C
+stops both services. If either process exits, the launcher stops its sibling.
+Use `OPS_PORT` to change the API port and its default Vite proxy target.
+
+For local workflow execution, configure a separate PostgreSQL test database
+with `OPS_TEST_POSTGRES_URL` in the root `.env`. Its name must start with
+`test_` or end with `_test`. Each pytest run resets its data. Give concurrent
+pytest processes distinct test databases.
+
+On the host that owns `runtime/ci-runs/`, set the following in `.env` and
+restart the API to collect final regression results automatically.
+
+```dotenv
+OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED=true
+OPS_CI_STATUS_SWEEP_INTERVAL_SECONDS=10
+OPS_CI_FINAL_REGRESSION_TIMEOUT_SECONDS=1800
+OPS_DELIVERY_VCS_TIMEOUT_SECONDS=1800
+```
+
+Check pending runs before enabling the scheduler. It also picks up older
+`awaiting_ci` runs. A passing run can commit worktree changes, push the
+delivery branch and open a draft PR. Keep unrelated changes out of that
+checkout. A timeout or failure pauses at a human gate. Retry there to rerun
+the regression with a new log and exit marker.
+
+### Local checks
+
+Git pushes do not start local CI. The workflow runs its final regression
+separately. To run checks yourself, use
+`bash scripts/ci/local_pr_checks.sh --scope auto` for affected areas or `bash scripts/ci/pr_checks.sh` for the
+full suite. Use `bash scripts/local/ci.sh` to record a run in the dashboard.
+
+Other local commands:
 
 ```bash
 sh scripts/local/restart.sh

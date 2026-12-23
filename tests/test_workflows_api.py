@@ -28,10 +28,10 @@ from server.services.requirements.service import (
 )
 from server.services.scheduling.recurring_workflows import _ci_status_sweep
 
+pytestmark = pytest.mark.usefixtures("workflow_patch")
 
 VALID_ACCEPTANCE_CONTRACT = (
-    '{"execution_acceptance_steps": ['
-    '{"step_key": "workflow_result", '
+    '{"execution_acceptance_steps": [{"step_key": "workflow_result", '
     '"title": "Workflow result is verified", '
     '"expected_result": "Workflow completes with command evidence.", '
     '"required_evidence_types": ["workflow_command_result"]}'
@@ -327,14 +327,15 @@ def test_create_workflow_run_endpoint_executes_agent_self_repair(synced_client, 
     assert payload["evidence_complete"] is True
     assert any(result["exit_code"] == 0 and result["simulated"] is False for result in payload["command_results"])
     assert any(output["state_key"] == "diagnose" for output in payload["agent_outputs"])
-    assert "server/services/workflows/declarative.py" in payload["changed_files_summary"]["changed_files"]
+    assert payload["changed_files_summary"]["changed_files"] == ["src/repair.py"]
+    assert payload["changed_files_summary"]["planned_change_only"] is False
     assert payload["blackboard"]["pr"]["created"] is True
     assert payload["blackboard"]["pr"]["url"] != "pending"
     assert payload["blackboard"]["pr"]["sync"]["status"] == "synced"
     operator_summary = payload["operator_decision_summary"]
-    assert operator_summary["status_label"] == "已暂停等待指示"
+    assert operator_summary["status_label"] == "待审核"
     assert operator_summary["status_tone"] == "blocked"
-    assert operator_summary["what_happened"] == "验收矩阵未通过，系统不能证明任务已完成。"
+    assert operator_summary["what_happened"] == "草稿 PR 已创建，等待人工审核。"
     assert "route_to_human" not in operator_summary["what_happened"]
     assert "state_outputs" not in payload["blackboard"]
     assert "transition_history" not in payload["blackboard"]

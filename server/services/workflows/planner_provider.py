@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -152,6 +153,19 @@ def _update_metadata(metadata: dict[str, Any] | None, values: dict[str, Any]) ->
         metadata.update(values)
 
 
+def _cli_failure_message(result: CodexExecResult) -> str:
+    # The CLI parser puts error / turn.failed events on stdout, separate from plugin warnings.
+    for line in reversed(result.stdout.splitlines()):
+        try:
+            payload = json.loads(line)
+        except ValueError:
+            continue
+        error = payload.get("error") if isinstance(payload, dict) else None
+        if isinstance(error, dict) and error.get("message"):
+            return str(error["message"])
+    return result.stdout.strip() or result.stderr.strip() or "codex planner failed"
+
+
 def _is_codex_cli_model_compatibility_result(result: CodexExecResult) -> bool:
     message = "\n".join([str(result.stderr or ""), str(result.stdout or ""), str(result.text or "")]).lower()
     return (
@@ -265,8 +279,8 @@ class CodexCliPlannerAdapter:
         completed_at = datetime.now(timezone.utc)
         text = str(result.text or "").strip()
         if result.exit_code != 0:
-            excerpt = (result.stderr or result.stdout or text or "codex planner failed").strip()
-            raise RuntimeError(excerpt[:2000])
+            excerpt = _cli_failure_message(result)
+            raise RuntimeError(f"Codex CLI ({used_model}): {excerpt[:1800]}")
         if not text:
             raise RuntimeError("codex cli planner returned empty output")
         _update_metadata(
