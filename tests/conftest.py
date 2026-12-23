@@ -13,16 +13,34 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import sessionmaker
 
+from scripts.growth.local_env import parse_env_line
+
 
 DEFAULT_TEST_DATABASE_URL = (
     "postgresql+psycopg://synapse_growing:synapse_growing_dev@127.0.0.1:54329/"
     "synapse_growing_test"
 )
-TEST_DATABASE_URL = (
-    os.environ.get("OPS_TEST_POSTGRES_URL", "").strip()
-    or os.environ.get("OPS_TEST_DATABASE_URL", "").strip()
-    or DEFAULT_TEST_DATABASE_URL
-)
+_TEST_DB_KEYS = ("OPS_TEST_POSTGRES_URL", "OPS_TEST_DATABASE_URL")
+
+
+def _test_database_url(env_path: Path) -> str:
+    # Both shell overrides take precedence over any local file setting.
+    for key in _TEST_DB_KEYS:
+        if value := os.environ.get(key, "").strip():
+            return value
+    if env_path.is_file():
+        settings = {}
+        for line in env_path.read_text(encoding="utf-8").splitlines():
+            entry = parse_env_line(line)
+            if entry and entry[0] in _TEST_DB_KEYS:
+                settings[entry[0]] = entry[1].strip()
+        for key in _TEST_DB_KEYS:
+            if settings.get(key):
+                return settings[key]
+    return DEFAULT_TEST_DATABASE_URL
+
+
+TEST_DATABASE_URL = _test_database_url(Path(__file__).resolve().parents[1] / ".env")
 # Tests own the database schema and reset it aggressively. Never inherit the
 # runtime OPS_DATABASE_URL here, or a local test run can lock/drop the dev DB.
 os.environ["OPS_DATABASE_URL"] = TEST_DATABASE_URL
@@ -35,6 +53,8 @@ def _ensure_postgres_database(database_url: str) -> None:
         raise RuntimeError(
             "Tests require a PostgreSQL OPS_DATABASE_URL/OPS_TEST_POSTGRES_URL"
         )
+    if "dbname" in url.query or "database" in url.query:
+        raise RuntimeError("Test database must be specified only in the URL path")
     database_name = url.database or ""
     if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", database_name):
         raise RuntimeError(f"Unsafe PostgreSQL test database name: {database_name!r}")

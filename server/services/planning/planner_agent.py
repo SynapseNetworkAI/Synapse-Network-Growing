@@ -9,6 +9,7 @@ from typing import Any, Mapping
 
 from server import config
 from server.database import PlanningGoalRow
+from server.services.requirements.acceptance import SAFE_REQUIRED_COMMAND_PREFIXES
 from server.services.result_objects import ServiceObjectResult, service_object_result
 from server.services.workflows.declarative import built_in_workflow_specs
 from server.services.workflows.planner_provider import PlannerRequest, generate_planner_text
@@ -249,6 +250,8 @@ Rules:
 - required_db_lineage is informational in v1 and cannot make a step pass. If you need DB proof, create a safe test command with assertions.
 - required_evidence_types must be one of: workflow_command_result, project_change_summary, git_diff_summary, frontend_validation_result, coverage_report, docs_sync_review, workflow_agent_raw_output.
 - Do not declare evidence that your commands cannot produce: coverage_report needs diff-cover/coverage.xml/pytest --cov; frontend_validation_result needs npm/dashboard validation; docs_sync_review needs docs/agent_guardrails evidence.
+- Restrict required_commands to these supported prefixes: {", ".join(SAFE_REQUIRED_COMMAND_PREFIXES)}. Prefix matching alone does not guarantee acceptance.
+- Do not issue standalone compiler or runtime commands. For language examples, require focused tests that assert behavior, including boundary cases.
 - Prefer safe command evidence such as pytest, npm test, npm run build, dashboard test:e2e, rg checks, git diff --check, and git diff --stat.
 - Project-scoped ripgrep evidence must use the simple shape `cd /absolute/registered/project/root && rg -n "plain search pattern" relative/path ...`.
 - If you need to search file names, use a direct `rg -n "pattern" relative/path ...` content check instead of `rg --files | rg ...`.

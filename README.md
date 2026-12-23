@@ -83,7 +83,23 @@ The local backend expects Python 3.14+ through the shared workspace virtualenv:
 /Users/cliff/workspace/agent/.venv/bin/pip install -r requirements.txt
 ```
 
-Common local commands:
+### Start the dashboard and API
+
+Set `OPS_DATABASE_URL` in the ignored root `.env` to your existing PostgreSQL
+database. An exported value takes precedence. Install dashboard dependencies
+once with `yarn --cwd dashboard install --frozen-lockfile`, then run from the
+repository root:
+
+```bash
+yarn dev
+```
+
+Open [the dashboard](http://127.0.0.1:9700) or check [API health](http://127.0.0.1:9600/health).
+The launcher uses the existing database without starting containers. Ctrl+C
+stops both services. If either process exits, the launcher stops its sibling.
+Use `OPS_PORT` to change the API port and its default Vite proxy target.
+
+Other local commands:
 
 ```bash
 sh scripts/local/restart.sh

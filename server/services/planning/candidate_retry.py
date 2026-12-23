@@ -6,10 +6,17 @@ from sqlalchemy.orm import Session
 
 from server.database import RequirementCandidateRow, utcnow
 from server.services.planning.lifecycle import (
+    _acceptance_contract_for_goal_row,
     _candidate_acceptance_contract,
+    _goal_by_key,
+    _goal_status,
+    _manifest_payload,
+    _valid_expected_outcome,
+    ensure_active_manifest,
     _json_dumps,
     _json_loads,
 )
+from server.services.planning.planner_agent import synthesize_candidate_for_goal
 from server.services.requirements.acceptance import (
     AcceptanceValidationError,
     validate_acceptance_contract_for_execution,
@@ -82,13 +89,74 @@ def _new_retry_candidate(
     )
 
 
+def _replan_failed_candidate(
+    db: Session, retry: RequirementCandidateRow, metadata: dict
+) -> None:
+    manifest = ensure_active_manifest(db)
+    goal = _goal_by_key(db, retry.manifest_id, retry.goal_key)
+    if (
+        manifest.id != retry.manifest_id
+        or goal is None
+        or _goal_status(goal) != "active"
+    ):
+        raise ValueError(
+            "Planner retry requires an active goal in the current manifest"
+        )
+    if goal.project_key and goal.project_key != retry.project_key:
+        raise ValueError("Goal project changed since the failed candidate")
+    proposal = synthesize_candidate_for_goal(
+        manifest_payload=_manifest_payload(manifest),
+        goal=goal,
+        project_key=retry.project_key or "",
+        default_workflow_key=goal.workflow_key or retry.workflow_key,
+        acceptance_contract=_acceptance_contract_for_goal_row(goal),
+        context_hint=metadata.get("last_retry_validation_error"),
+    )
+    for field in (
+        "title",
+        "description_markdown",
+        "workflow_key",
+        "priority",
+        "risk_level",
+        "confidence",
+        "rationale",
+    ):
+        setattr(retry, field, getattr(proposal, field))
+    contract = {
+        **proposal.acceptance_contract,
+        "expected_outcome": proposal.expected_outcome,
+    }
+    retry.metadata_json = _json_dumps(
+        {
+            **proposal.metadata,
+            "expected_outcome": proposal.expected_outcome,
+            "acceptance_contract": contract,
+            "retry_of_candidate_id": metadata["retry_of_candidate_id"],
+            "retry_created_by": metadata["retry_created_by"],
+            "retry_created_at": metadata["retry_created_at"],
+        }
+    )
+    _valid_expected_outcome(retry)
+    retry.expected_evidence_json = _json_dumps(
+        [
+            str(step.get("title") or step.get("step_key") or "")
+            for step in contract.get("execution_acceptance_steps") or []
+            if isinstance(step, dict)
+        ]
+    )
+
+
 def retry_candidate_validation(
     db: Session, candidate_id: int, *, operator: str = "operator"
 ) -> RequirementCandidateRow:
     row = _validation_failed_candidate(db, candidate_id)
+    metadata, now = _retry_metadata(row, operator=operator)
+    retry = _new_retry_candidate(row, metadata=metadata, now=now)
     try:
+        if metadata.get("planner_agent_error"):
+            _replan_failed_candidate(db, retry, metadata)
         validate_acceptance_contract_for_execution(
-            _candidate_acceptance_contract(row),
+            _candidate_acceptance_contract(retry),
             source="planner_candidate_retry",
             goal_key=str(row.goal_key or ""),
         )
@@ -96,8 +164,6 @@ def retry_candidate_validation(
         _record_retry_validation_error(db, row, exc)
         raise ValueError(str(exc)) from exc
 
-    metadata, now = _retry_metadata(row, operator=operator)
-    retry = _new_retry_candidate(row, metadata=metadata, now=now)
     db.add(retry)
     db.commit()
     db.refresh(retry)

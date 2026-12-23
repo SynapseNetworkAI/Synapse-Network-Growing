@@ -20,7 +20,7 @@
 6. Minor revision 保存，用于非断代微调。
 7. Manifest History 全量分页与搜索，支持按 cycle label、version name、goal key、status 查询。
 8. Planner Sweep 读取 active manifest、compact goal map 与聚合状态，只生成 `RequirementCandidate`。
-9. Candidate 支持 approve、reject、materialize。
+9. Candidate 支持 approve、reject、materialize。对 Planner 生成失败的候选执行重试时，仅重新规划对应的活跃 Goal。通过验收校验后生成关联原记录的 pending 候选。
 10. Materialized requirement 继承 `operating_manifest_id`、`goal_key`、`requirement_candidate_id`。
 11. Drop Goal safe halt：
    - pending / approved candidates 会 suppressed。

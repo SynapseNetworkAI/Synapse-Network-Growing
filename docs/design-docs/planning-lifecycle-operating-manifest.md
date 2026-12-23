@@ -99,6 +99,8 @@ Planner Agent v1.1 turns that single-goal Markdown PRD into a structured candida
 
 If any gate fails, the candidate stays in `validation_failed`; it must not become a Requirement or start a Workflow.
 
+For a failed candidate with `planner_agent_error`, an operator retry invokes the planner for that goal only. The goal must still be active in the current manifest and retain its project binding. A previous retry validation error provides diagnostic context. Other retries revalidate the stored contract. Both paths preserve the failed record and create a linked pending candidate only after validation. Neither path starts execution.
+
 Planner Agent must also declare the delivery expectation before execution starts:
 
 ```text
