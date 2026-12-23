@@ -171,7 +171,7 @@ The final regression runner must not use in-memory `capture_output=True`; logs c
 Local operators opt into `OPS_CI_STATUS_SWEEP_SCHEDULER_ENABLED` on the host
 with the marker files. The sweep also processes historical runs. Set
 `OPS_CI_FINAL_REGRESSION_TIMEOUT_SECONDS` to cover a full suite and
-`OPS_DELIVERY_VCS_TIMEOUT_SECONDS` to cover pre-push checks. Pytest streams
+`OPS_DELIVERY_VCS_TIMEOUT_SECONDS` to bound Git operations. Pushes run without a repository hook. Pytest streams
 test names so a timeout leaves the last active test identifiable.
 
 For `ci_final_regression_failed`, an operator retry resumes at

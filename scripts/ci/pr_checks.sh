@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local push and PR quality gates for Synapse-Network-Growing.
+# Full local PR checks for Synapse-Network-Growing.
 
 set -euo pipefail
 

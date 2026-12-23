@@ -120,6 +120,13 @@ delivery branch and open a draft PR. Keep unrelated changes out of that
 checkout. A timeout or failure pauses at a human gate. Retry there to rerun
 the regression with a new log and exit marker.
 
+### Local checks
+
+Git pushes do not start local CI. The workflow runs its final regression
+separately. To run checks yourself, use
+`bash scripts/ci/local_pr_checks.sh --scope auto` for affected areas or `bash scripts/ci/pr_checks.sh` for the
+full suite. Use `bash scripts/local/ci.sh` to record a run in the dashboard.
+
 Other local commands:
 
 ```bash

@@ -28,7 +28,7 @@ if [[ $status -ne 0 ]]; then
   message="$(cat "$tmp.err" "$tmp" 2>/dev/null || true)"
   if grep -qiE "GitHub Pro|private repos|protected branches|403|Resource not accessible" <<<"$message"; then
     echo "[branch-protection] diagnostic: private repo plan does not expose branch protection enforcement through this token/plan."
-    echo "[branch-protection] keep pre-push + PR CI active; enable GitHub Pro or public repo to require pr-checks."
+    echo "[branch-protection] use recorded local CI results for review."
     rm -f "$tmp" "$tmp.err"
     exit 0
   fi
@@ -39,7 +39,7 @@ fi
 
 if ! grep -q "required_status_checks" "$tmp"; then
   echo "[branch-protection] diagnostic: main protection is readable but missing required_status_checks."
-  echo "[branch-protection] required checks cannot be assumed enforced; keep pre-push + PR CI active."
+  echo "[branch-protection] required checks cannot be assumed enforced. Review local CI results."
   rm -f "$tmp" "$tmp.err"
   exit 0
 fi
