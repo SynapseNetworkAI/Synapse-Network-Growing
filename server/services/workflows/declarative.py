@@ -34,6 +34,7 @@ from server.database import (
     WorkflowStateEventRow,
     utcnow,
 )
+from server.services.workflows.coder import generate_patch
 from server.services.delivery.pull_request import sync_requirement_review_pr
 from server.services.delivery.vcs import execute_requirement_delivery_vcs
 from server.services.requirements.acceptance import (
@@ -199,6 +200,8 @@ def build_agent_self_repair_workflow_spec() -> dict[str, Any]:
                 "output_key": "patch_result",
                 "output_schema": "schemas/ops_self_repair_patch.schema.json",
                 "transitions": [
+                    {"if": "patch_result.blocked", "goto": "awaiting_operator"},
+                    {"if": "patch_result.verification_only", "goto": "verify"},
                     {"if": "patch_result.changed_files_count > 0", "goto": "verify"},
                     {"if": "counters.patch_attempts >= limits.max_patch_attempts", "goto": "awaiting_operator"},
                 ],
@@ -1263,25 +1266,40 @@ def default_atom_registry() -> AtomRegistry:
         return int(artifact.id)
 
     def _ops_self_repair_coder(ctx: WorkflowContext) -> dict[str, Any]:
-        changed_files = ["server/services/workflows/declarative.py"]
-        diff_summary = "Planned self-repair patch scoped to workflow observability/runtime behavior."
-        artifact_id = _file_change_summary_artifact(ctx, changed_files=changed_files, diff_summary=diff_summary)
+        if _workflow_expected_outcome(ctx) == "verification_only":
+            return {
+                "status": "completed",
+                "summary": "Verification only; coding skipped",
+                "writes": {"patch_result": {"verification_only": True, "changed_files_count": 0}},
+            }
+        try:
+            patch = dict(generate_patch(ctx, _acceptance_steps_for_requirement(ctx.requirement)))
+        except (ValueError, OSError, subprocess.SubprocessError) as exc:
+            reason = str(exc) if isinstance(exc, ValueError) else type(exc).__name__
+            previous = ctx.blackboard.get("patch_result") or {}
+            return {
+                "status": "failed",
+                "summary": f"Coder blocked: {reason}",
+                "writes": {"patch_result": {
+                    "blocked": True, "failure_summary": reason, "changed_files_count": 0,
+                    "file_hashes": previous.get("file_hashes", {}),
+                }},
+            }
+        artifact = _create_workflow_artifact(
+            ctx.db,
+            workflow_run_id=int(ctx.workflow_run.id),
+            artifact_type="workflow_file_change_summary",
+            state_key=ctx.state_key,
+            atom_key="ops_self_repair_coder",
+            content_summary=f"Applied {patch['changed_files_count']} verified file changes",
+            human_readable_body=patch["diff_summary"],
+            machine_readable_payload=patch,
+        )
         return {
             "status": "completed",
-            "summary": "Prepared self-repair patch guidance",
-            "writes": {
-                "patch_result": {
-                    "changed_files_count": len(changed_files),
-                    "changed_files": changed_files,
-                    "modified_files": changed_files,
-                    "added_files": [],
-                    "deleted_files": [],
-                    "diff_summary": diff_summary,
-                    "planned_change_only": True,
-                    "patch_artifact_id": artifact_id,
-                }
-            },
-            "artifacts": [artifact_id],
+            "summary": artifact.content_summary,
+            "writes": {"patch_result": {**patch, "patch_artifact_id": int(artifact.id)}},
+            "artifacts": [int(artifact.id)],
         }
 
     registry.register("ops_self_repair_coder", _ops_self_repair_coder)
@@ -1317,10 +1335,10 @@ def default_atom_registry() -> AtomRegistry:
                     purpose="Verify the self-repair runtime module still compiles.",
                 )
             )
+        fixed_check_passed = all(int(item.get("exit_code") or 0) == 0 for item in command_results)
         matrix: dict[str, Any] | None = None
         if acceptance_steps:
             matrix = _run_acceptance_matrix(ctx, steps=acceptance_steps, command_results=command_results)
-        fixed_check_passed = all(int(item.get("exit_code") or 0) == 0 for item in command_results)
         status = "passed" if fixed_check_passed and (not matrix or matrix.get("status") == "passed") else "failed"
         failure_summary = ""
         if not fixed_check_passed:
@@ -2900,6 +2918,7 @@ def _workflow_root_cause_fields(
     verification = blackboard.get("verification") if isinstance(blackboard.get("verification"), Mapping) else {}
     pr = blackboard.get("pr") if isinstance(blackboard.get("pr"), Mapping) else {}
     candidates = (
+        ("coding_failed", (blackboard.get("patch_result") or {}).get("failure_summary")),
         ("acceptance_matrix_failed", acceptance.get("failure_summary")),
         ("verification_failed", verification.get("failure_summary") or verification.get("error_excerpt")),
         ("pr_creation_failed", pr.get("failure_summary") or pr.get("error_excerpt") or pr.get("error")),
@@ -2949,6 +2968,12 @@ def _humanize_workflow_blocker(
 
     text = _workflow_blocker_text(workflow_run, blackboard, gate)
     kind = str(root_cause.get("root_cause_kind") or "")
+    if kind == "coding_failed":
+        return (
+            "编码阶段未生成可验证的补丁，已停止执行。",
+            "查看编码错误和工作区状态，处理阻塞后再重试。",
+            "已暂停等待指示",
+        )
     if "delivery_branch_rebase_conflict" in text:
         return (
             "PR 分支与远端发生冲突，需要人工处理 rebase。",

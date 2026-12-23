@@ -282,6 +282,9 @@ def test_acceptance_execution_command_binds_portable_pytest_to_current_python(
     assert command.startswith(f"PYTHONPATH=. {sys.executable} -m pytest ")
     assert "tests/test_planning_mission_board.py" in command
     assert " -k traction" in command
+    assert acceptance_execution_command("python -m ruff check examples") == (
+        f"{sys.executable} -m ruff check examples"
+    )
 
 
 def test_acceptance_execution_command_handles_parse_and_non_pytest(monkeypatch):
@@ -299,6 +302,7 @@ def test_acceptance_execution_command_handles_parse_and_non_pytest(monkeypatch):
     assert f"{acceptance_runtime_module.sys.executable} -m pytest -q" in command
 
 
+@pytest.mark.usefixtures("workflow_patch")
 def test_self_repair_verification_runs_acceptance_matrix_commands(
     db_session, monkeypatch
 ):
@@ -346,6 +350,7 @@ def test_self_repair_verification_runs_acceptance_matrix_commands(
     )
 
 
+@pytest.mark.usefixtures("workflow_patch")
 def test_self_repair_verification_skips_ops_compile_for_cross_project_requirements(
     db_session, monkeypatch, tmp_path
 ):
@@ -402,6 +407,7 @@ def test_self_repair_verification_skips_ops_compile_for_cross_project_requiremen
     )
 
 
+@pytest.mark.usefixtures("workflow_patch")
 def test_self_repair_verification_cannot_pass_when_acceptance_matrix_command_fails(
     db_session,
 ):
@@ -768,3 +774,32 @@ def test_continue_retry_resumes_latest_non_gate_state_after_gate_self_loop(
     assert result["next_state"] == "verify"
     assert run.current_state == "verify"
     assert run.status == "pending"
+
+
+def test_coder_failure_stops_before_verify(db_session, monkeypatch):
+    run = _create_workflow_run(db_session)
+
+    def no_patch(ctx, steps):
+        raise ValueError("No new changes")
+
+    monkeypatch.setattr(declarative_module, "generate_patch", no_patch)
+    result = run_workflow_state_machine(
+        db_session, workflow_run=run, spec=build_agent_self_repair_workflow_spec(),
+        registry=default_atom_registry(),
+    )
+    assert result.final_state == "awaiting_operator"
+    assert result.blackboard["patch_result"]["failure_summary"] == "No new changes"
+    assert not result.blackboard.get("verification")
+    assert not result.blackboard.get("ci")
+
+
+def test_verification_only_never_invokes_coder(db_session, monkeypatch):
+    run = _create_workflow_run(db_session)
+    run.requirement.intake_metadata_json = '{"expected_outcome":"verification_only"}'
+    monkeypatch.setattr(declarative_module, "generate_patch", lambda *_: pytest.fail("unexpected write"))
+    result = run_workflow_state_machine(
+        db_session, workflow_run=run, spec=build_agent_self_repair_workflow_spec(),
+        registry=default_atom_registry(),
+    )
+    assert result.blackboard["patch_result"]["verification_only"]
+    assert result.blackboard["verification"]["status"] == "passed"

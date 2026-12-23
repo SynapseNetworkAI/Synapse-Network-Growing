@@ -341,3 +341,18 @@ def synced_client(client):
     db.commit()
     db.close()
     return client
+
+
+@pytest.fixture
+def workflow_patch(monkeypatch):
+    """Keep state-machine tests independent of live CLI calls and the developer checkout."""
+    def patch_result(ctx, steps):
+        return {
+            "changed_files": ["src/repair.py"],
+            "changed_files_count": 1,
+            "modified_files": ["src/repair.py"],
+            "diff_summary": "src/repair.py | 1 +",
+            "planned_change_only": False,
+        }
+
+    monkeypatch.setattr("server.services.workflows.declarative.generate_patch", patch_result)

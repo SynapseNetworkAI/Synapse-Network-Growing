@@ -151,6 +151,8 @@ Harness executes required commands and records authoritative evidence.
 
 Verification Agent interprets acceptance, plan, diff, self-run evidence, harness evidence, and risk policy. Harness does not do semantic judgment; Verification Agent does not write code.
 
+For `agent_self_repair` code delivery, the read-only Codex CLI returns structured file contents in an isolated Git clone. The runner checks the registered project policy, rejects unrelated workspace changes, applies a nonempty Git diff, and records file hashes for bounded retries. Retries include failed command excerpts. A blocked patch routes to operator review. Verification-only requirements skip coding. The example [token bucket](../examples/rate-limiter.md) includes executable documentation and deterministic tests.
+
 For `agent_self_repair`, quick deterministic guardrails run inside the workflow worker, but the full final regression gate is asynchronous:
 
 1. after quick gates pass, the workflow enters `awaiting_ci`;

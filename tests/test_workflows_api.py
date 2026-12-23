@@ -29,6 +29,9 @@ from server.services.requirements.service import (
 from server.services.scheduling.recurring_workflows import _ci_status_sweep
 
 
+pytestmark = pytest.mark.usefixtures("workflow_patch")
+
+
 VALID_ACCEPTANCE_CONTRACT = (
     '{"execution_acceptance_steps": ['
     '{"step_key": "workflow_result", '
@@ -327,7 +330,8 @@ def test_create_workflow_run_endpoint_executes_agent_self_repair(synced_client, 
     assert payload["evidence_complete"] is True
     assert any(result["exit_code"] == 0 and result["simulated"] is False for result in payload["command_results"])
     assert any(output["state_key"] == "diagnose" for output in payload["agent_outputs"])
-    assert "server/services/workflows/declarative.py" in payload["changed_files_summary"]["changed_files"]
+    assert payload["changed_files_summary"]["changed_files"] == ["src/repair.py"]
+    assert payload["changed_files_summary"]["planned_change_only"] is False
     assert payload["blackboard"]["pr"]["created"] is True
     assert payload["blackboard"]["pr"]["url"] != "pending"
     assert payload["blackboard"]["pr"]["sync"]["status"] == "synced"

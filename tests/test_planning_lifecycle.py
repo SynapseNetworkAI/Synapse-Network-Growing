@@ -893,7 +893,7 @@ def test_candidate_approve_and_run_creates_requirement_and_workflow(db_session):
     assert candidate.materialized_requirement_id == requirement.id
 
 
-def test_candidate_approve_and_run_high_risk_pauses_at_final_regression_before_pr_gate(db_session):
+def test_candidate_approve_and_run_high_risk_pauses_at_final_regression_before_pr_gate(db_session, workflow_patch):
     project = _project(db_session)
     manifest = ensure_active_manifest(db_session)
     candidate = RequirementCandidateRow(

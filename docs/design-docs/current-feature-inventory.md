@@ -77,7 +77,7 @@
 8. Atom invocation 和 workflow artifact 保存证据链。
 9. Loop 必须有 retry budget，预算耗尽进入 `awaiting_operator` 或失败终态。
 10. 首批 workflow 包含 `agent_self_repair` 与 `gateway_reliability_repair`。
-11. `agent_self_repair` verify 阶段会执行 Planner-generated acceptance commands，并用硬超时、command artifacts 与 `acceptance_matrix` blackboard 状态暴露运行进度和失败原因。
+11. `agent_self_repair` 的编码阶段在独立 Git 副本中生成文件，检查项目写入策略与真实差异后应用补丁。验收失败时，下一轮编码会收到失败命令与输出摘要。仅验证任务跳过写入。verify 阶段会执行 Planner-generated acceptance commands，并用硬超时、command artifacts 与 `acceptance_matrix` blackboard 状态暴露运行进度和失败原因。
 12. Acceptance matrix evidence 当前按同一 `workflow_run_id` 归属校验；timestamp-level evidence scoping 是 v2，不属于当前实现。
 13. Push / PR 质量门禁已切换为 CLI-first 本地 CI：`scripts/local/ci.sh` 读取当前 repo / branch / commit，调用 `POST /api/ci/runs` 创建 `local_ci_runs(status=requested)`，随后立即运行 `scripts/local/run_ci_worker.py --once --run-id <id>`。Worker 复用 chunked log writer，将 stdout / stderr 写入 `local_ci_events`，终端保留实时输出，Ops Console 保留审计记录。`scripts/ci/local_pr_checks.sh --scope auto|full` 仍是本地 checks source of truth；Backend scoped check 默认进入 `backend-targeted`，通过 `scripts/ci/backend_targeted_tests.py` 按 changed files 选择映射测试；例如 `server/services/scheduling/**` 只跑 `tests/test_weekly_repo_hygiene_review.py` 加基础 CI/quality/py_compile。`backend-full` 只保留给 main、manual full、migration/schema、release/runtime/security/finance、CI gate 等高风险改动。
 14. GitHub 仓库只承担代码托管和 PR review，不再运行 required GitHub workflow checks。Branch protection 必须移除已删除 workflow check 要求；v1 的合并保护由 operator 在本地执行 `scripts/local/ci.sh` 并在 PR 描述/评论中记录结果。
